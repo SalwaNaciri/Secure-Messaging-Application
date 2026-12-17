@@ -5,9 +5,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from securechat.keystore import (
     AES_GCM_CIPHER,
@@ -26,9 +29,19 @@ from securechat.keystore import (
     KdfParameters,
     KeyEntry,
     Keystore,
+    KeystoreUnlockError,
     KeystoreValidationError,
     default_keystore_path,
+    derive_encryption_key,
+    generate_keystore,
+    load_keystore,
+    new_kdf_parameters,
+    save_keystore,
+    unlock_keystore,
 )
+
+PASSPHRASE = "correct horse battery staple"
+FAST_KDF = {"time_cost": 1, "memory_cost_kib": 8192, "parallelism": 1}
 
 
 def _b64(data: bytes) -> str:
@@ -264,3 +277,198 @@ def test_strict_json_rejects_missing_extra_duplicate_and_invalid_fields() -> Non
         Keystore.from_json(b"\xff")
     with pytest.raises(KeystoreValidationError):
         Keystore.from_dict({"schema_version": 1, "identity": [], "kdf": {}, "keys": {}})
+
+
+def _b64_decode(value: str) -> bytes:
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+@pytest.fixture(scope="module")
+def generated_keystore() -> Keystore:
+    return generate_keystore(
+        "alice",
+        PASSPHRASE,
+        created_at=1765929600,
+        **FAST_KDF,
+    )
+
+
+def test_generate_and_unlock_round_trip(generated_keystore: Keystore) -> None:
+    keystore = generated_keystore
+    assert keystore.schema_version == KEYSTORE_SCHEMA_VERSION
+    assert keystore.kdf.algorithm == "argon2id"
+    assert len(_b64_decode(keystore.kdf.salt)) == SALT_SIZE
+    assert len(_b64_decode(keystore.rsa.private_key.nonce)) == NONCE_SIZE
+    assert len(_b64_decode(keystore.rsa.private_key.tag)) == TAG_SIZE
+
+    unlocked = unlock_keystore(keystore, PASSPHRASE)
+    assert isinstance(unlocked.rsa_private_key, rsa.RSAPrivateKey)
+    assert unlocked.rsa_private_key.key_size == 3072
+    assert isinstance(unlocked.ed25519_private_key, ed25519.Ed25519PrivateKey)
+
+    rsa_public_der = unlocked.rsa_private_key.public_key().public_bytes(
+        Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+    )
+    ed_public_der = unlocked.ed25519_private_key.public_key().public_bytes(
+        Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+    )
+    assert _b64(rsa_public_der) == keystore.rsa.public_key
+    assert _b64(ed_public_der) == keystore.ed25519.public_key
+
+    message = b"round-trip test"
+    signature = unlocked.ed25519_private_key.sign(message)
+    unlocked.ed25519_private_key.public_key().verify(signature, message)
+
+
+def test_wrong_passphrase_rejected(generated_keystore: Keystore) -> None:
+    wrong = "wrong passphrase value"
+    with pytest.raises(KeystoreUnlockError) as exc:
+        unlock_keystore(generated_keystore, wrong)
+    assert wrong not in str(exc.value)
+    assert PASSPHRASE not in str(exc.value)
+
+
+def test_empty_passphrase_rejected() -> None:
+    with pytest.raises(KeystoreValidationError):
+        generate_keystore("alice", "", **FAST_KDF)
+    with pytest.raises(KeystoreValidationError):
+        unlock_keystore(_keystore(), "")
+
+
+def test_derived_key_is_deterministic_and_salt_dependent() -> None:
+    kdf1 = new_kdf_parameters(**FAST_KDF)
+    kdf2 = new_kdf_parameters(**FAST_KDF)
+    assert kdf1.salt != kdf2.salt
+    key1 = derive_encryption_key(PASSPHRASE, kdf1)
+    assert len(key1) == DERIVED_KEY_SIZE
+    assert key1 == derive_encryption_key(PASSPHRASE, kdf1)
+    assert key1 != derive_encryption_key("different passphrase", kdf1)
+    assert key1 != derive_encryption_key(PASSPHRASE, kdf2)
+
+
+def test_fresh_salt_and_nonce_per_generation(generated_keystore: Keystore) -> None:
+    other = generate_keystore(
+        "alice",
+        PASSPHRASE,
+        created_at=1765929600,
+        **FAST_KDF,
+    )
+    assert generated_keystore.kdf.salt != other.kdf.salt
+    nonces = {
+        generated_keystore.rsa.private_key.nonce,
+        generated_keystore.ed25519.private_key.nonce,
+        other.rsa.private_key.nonce,
+        other.ed25519.private_key.nonce,
+    }
+    assert len(nonces) == 4
+    assert generated_keystore.rsa.private_key.ciphertext != other.rsa.private_key.ciphertext
+    assert generated_keystore.ed25519.private_key.ciphertext != other.ed25519.private_key.ciphertext
+
+
+def test_tampered_ciphertext_nonce_and_tag_rejected(generated_keystore: Keystore) -> None:
+    rsa_record = generated_keystore.rsa.private_key
+    ed_record = generated_keystore.ed25519.private_key
+
+    tampered_ciphertext = bytearray(_b64_decode(rsa_record.ciphertext))
+    tampered_ciphertext[0] ^= 0x01
+    cases = [
+        replace(
+            generated_keystore,
+            rsa=replace(
+                generated_keystore.rsa,
+                private_key=replace(
+                    rsa_record,
+                    ciphertext=_b64(bytes(tampered_ciphertext)),
+                ),
+            ),
+        ),
+        replace(
+            generated_keystore,
+            rsa=replace(
+                generated_keystore.rsa,
+                private_key=replace(
+                    rsa_record,
+                    nonce=_b64(bytes([0xAA]) * NONCE_SIZE),
+                ),
+            ),
+        ),
+        replace(
+            generated_keystore,
+            ed25519=replace(
+                generated_keystore.ed25519,
+                private_key=replace(
+                    ed_record,
+                    tag=_b64(bytes([0xBB]) * TAG_SIZE),
+                ),
+            ),
+        ),
+    ]
+    for tampered in cases:
+        with pytest.raises(KeystoreUnlockError):
+            unlock_keystore(tampered, PASSPHRASE)
+
+
+def test_tampered_kdf_fields_rejected(generated_keystore: Keystore) -> None:
+    tampered_salt = replace(
+        generated_keystore.kdf,
+        salt=_b64(bytes([0x99]) * SALT_SIZE),
+    )
+    tampered_time_cost = replace(generated_keystore.kdf, time_cost=2)
+    tampered_memory = replace(
+        generated_keystore.kdf,
+        memory_cost_kib=DEFAULT_ARGON2_MEMORY_COST_KIB + 1,
+    )
+    for kdf in (tampered_salt, tampered_time_cost, tampered_memory):
+        with pytest.raises(KeystoreUnlockError):
+            unlock_keystore(replace(generated_keystore, kdf=kdf), PASSPHRASE)
+
+    with pytest.raises(KeystoreValidationError):
+        replace(generated_keystore.kdf, parallelism=0)
+    with pytest.raises(KeystoreValidationError):
+        replace(generated_keystore.kdf, memory_cost_kib=1)
+
+
+def test_tampered_key_entry_and_identity_fields_rejected(
+    generated_keystore: Keystore,
+) -> None:
+    new_public_der = b"attacker-replaced-public-key-der"
+    new_public_b64 = _b64(new_public_der)
+    new_key_id = hashlib.sha256(new_public_der).hexdigest()
+    replaced_key = replace(
+        generated_keystore.rsa,
+        key_id=new_key_id,
+        public_key=new_public_b64,
+    )
+    with pytest.raises(KeystoreUnlockError):
+        unlock_keystore(replace(generated_keystore, rsa=replaced_key), PASSPHRASE)
+
+    with pytest.raises(KeystoreValidationError):
+        replace(generated_keystore.rsa, key_id="0" * 64)
+    with pytest.raises(KeystoreValidationError):
+        replace(generated_keystore, rsa=generated_keystore.ed25519)
+    with pytest.raises(KeystoreValidationError):
+        replace(generated_keystore.rsa, public_key=_b64(b"changed-without-key-id"))
+
+    changed_identity = replace(generated_keystore.identity, username="mallory")
+    with pytest.raises(KeystoreUnlockError):
+        unlock_keystore(
+            replace(generated_keystore, identity=changed_identity),
+            PASSPHRASE,
+        )
+
+
+def test_save_and_load_keystore_round_trip(
+    generated_keystore: Keystore,
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "nested" / "keystore.json"
+    saved = save_keystore(path, generated_keystore)
+    assert saved == path
+    assert path.exists()
+    loaded = load_keystore(path)
+    assert loaded == generated_keystore
+    assert unlock_keystore(loaded, PASSPHRASE).rsa_private_key.key_size == 3072
+    raw = path.read_text(encoding="utf-8")
+    assert PASSPHRASE not in raw
+    assert "BEGIN PRIVATE KEY" not in raw
+    assert "private_key_plaintext" not in raw

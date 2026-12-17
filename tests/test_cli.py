@@ -8,12 +8,14 @@ import pytest
 
 from securechat.cli import (
     DEFAULT_SERVER_URL,
+    EXIT_ERROR,
     EXIT_NOT_IMPLEMENTED,
+    EXIT_OK,
     EXIT_USAGE,
     main,
     parse_args,
 )
-from securechat.keystore import default_keystore_path
+from securechat.keystore import default_keystore_path, load_keystore
 
 
 def test_parse_init_defaults() -> None:
@@ -110,17 +112,94 @@ def test_main_help_exits_cleanly(capsys: pytest.CaptureFixture[str]) -> None:
         assert command in out
 
 
-def test_stub_does_not_write_keystore_or_echo_inputs(
+def test_init_and_identity_do_not_echo_passphrase_or_private_key(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    passphrase = "correct horse battery staple"
+    prompts = iter([passphrase, passphrase])
+    monkeypatch.setattr(
+        "securechat.cli.getpass.getpass",
+        lambda prompt="": next(prompts),
+    )
+    path = tmp_path / "keystore.json"
+    code = main(["init", "--username", "alice", "--keystore", str(path)])
+    created = capsys.readouterr()
+    assert code == EXIT_OK
+    assert path.exists()
+    assert "username: alice" in created.out
+    assert passphrase not in created.out + created.err
+
+    keystore = load_keystore(path)
+    assert keystore.rsa.private_key.ciphertext not in created.out
+
+    code = main(["identity", "--keystore", str(path)])
+    identity = capsys.readouterr()
+    assert code == EXIT_OK
+    assert "username: alice" in identity.out
+    assert keystore.rsa.key_id in identity.out
+    assert keystore.ed25519.key_id in identity.out
+    assert keystore.rsa.private_key.ciphertext not in identity.out
+    assert passphrase not in identity.out + identity.err
+
+
+def test_init_rejects_mismatched_passphrases(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    prompts = iter(["first secret", "second secret"])
+    monkeypatch.setattr(
+        "securechat.cli.getpass.getpass",
+        lambda prompt="": next(prompts),
+    )
+    path = tmp_path / "keystore.json"
+    code = main(["init", "--username", "alice", "--keystore", str(path)])
+    captured = capsys.readouterr()
+    assert code == EXIT_ERROR
+    assert not path.exists()
+    assert "do not match" in captured.err
+    assert "first secret" not in captured.out + captured.err
+    assert "second secret" not in captured.out + captured.err
+
+
+def test_init_rejects_empty_passphrase(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr("securechat.cli.getpass.getpass", lambda prompt="": "")
+    path = tmp_path / "keystore.json"
+    assert main(["init", "--username", "alice", "--keystore", str(path)]) == EXIT_ERROR
+    assert not path.exists()
+    assert "must not be empty" in capsys.readouterr().err
+
+
+def test_init_refuses_to_overwrite_existing_keystore(
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     path = tmp_path / "keystore.json"
-    code = main(["init", "--username", "alice", "--keystore", str(path)])
-    err = capsys.readouterr().err
-    assert code == EXIT_NOT_IMPLEMENTED
-    assert "not implemented yet" in err
-    assert "alice" not in err
-    assert not path.exists()
+    path.write_text("existing", encoding="utf-8")
+
+    def fail_if_prompted(prompt: str = "") -> str:
+        raise AssertionError("getpass should not be called")
+
+    monkeypatch.setattr("securechat.cli.getpass.getpass", fail_if_prompted)
+    assert main(["init", "--username", "alice", "--keystore", str(path)]) == EXIT_ERROR
+    assert "already exists" in capsys.readouterr().err
+    assert path.read_text(encoding="utf-8") == "existing"
+
+
+def test_identity_missing_keystore_fails_safely(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    missing = tmp_path / "missing.json"
+    assert main(["identity", "--keystore", str(missing)]) == EXIT_ERROR
+    assert "could not load keystore" in capsys.readouterr().err
 
 
 def test_stub_never_logs_message_text(capsys: pytest.CaptureFixture[str]) -> None:
