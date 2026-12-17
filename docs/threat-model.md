@@ -18,18 +18,37 @@ keys.
 
 ## 2. Assets
 
-TODO: list assets (message contents, private keys, passwords, user-to-key
-binding, sessions, metadata) and why each matters.
+| Asset | Why it matters |
+|---|---|
+| Message contents | The primary confidentiality target. |
+| Private keys (RSA decryption, Ed25519 signing) | Compromise breaks confidentiality and authenticity. |
+| Passwords and passphrases | Protect accounts and the encrypted keystore. |
+| Public key directory / user-to-key binding | Correct binding prevents impersonation and key substitution. |
+| Session tokens | Grant authenticated access to the relay. |
+| Metadata (who, when, size) | Partially exposed; minimizing and bounding it matters. |
 
 ## 3. Adversaries
 
-TODO: describe the passive eavesdropper, active MITM, curious or compromised
-server, device thief and malicious authenticated user, with their capabilities.
+| Adversary | Capabilities |
+|---|---|
+| Passive network eavesdropper | Reads all traffic on the wire. |
+| Active network attacker / MITM | Can intercept, modify, drop, replay and reorder traffic. |
+| Curious or compromised server | Reads its database, can drop, replay or reorder messages, and can substitute published public keys. |
+| Device thief | Obtains the on-disk keystore of a user. |
+| Malicious authenticated user | Tries to impersonate another user or replay accepted messages. |
 
 ## 4. Trust boundaries
 
-TODO: describe the client device, server, network and public key directory
-boundaries and what is trusted where.
+- **Client device**: trusted while running; the keystore on disk is encrypted
+  and only decrypted in memory with the user's passphrase.
+- **Server**: trusted only for availability — to deliver messages and enforce
+  account authentication. It is never trusted for confidentiality, integrity or
+  the user-to-key binding. A compromised server can replay, drop, reorder and
+  substitute public keys.
+- **Network**: untrusted; TLS protects transport in addition to end-to-end
+  encryption.
+- **Public key directory**: untrusted for binding; users verify fingerprints
+  out-of-band on first use (trust-on-first-use) and are alerted on change.
 
 ## 5. Assumptions
 
