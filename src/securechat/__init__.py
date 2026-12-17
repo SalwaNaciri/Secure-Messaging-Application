@@ -1,0 +1,1 @@
+"""Secure messaging application package."""
