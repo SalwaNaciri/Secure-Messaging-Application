@@ -20,6 +20,9 @@ dependencies = [
   "websockets>=12.0",
 ]
 
+[project.scripts]
+securechat = "securechat.cli:main"
+
 [project.optional-dependencies]
 dev = [
   "pytest>=8.0",
