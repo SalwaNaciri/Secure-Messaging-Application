@@ -4,7 +4,7 @@ This document defines what the secure messaging application protects, who may
 attack it, where the trust boundaries are, and which control addresses each
 threat. It is the reference for the protocol and the cryptographic design.
 
-> Status: skeleton for Milestone 0. Sections 2–7 are TODOs filled by the
+> Status: skeleton for Milestone 0. Sections 5–7 are still TODOs filled by the
 > following threat-model issues; this file will be refined as the protocol
 > specification and the implementation progress.
 
