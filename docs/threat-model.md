@@ -50,6 +50,19 @@ keys.
 - **Public key directory**: untrusted for binding; users verify fingerprints
   out-of-band on first use (trust-on-first-use) and are alerted on change.
 
+### Data flows
+
+TLS protects every client–server exchange; the table shows what each party can
+see once TLS terminates at the server.
+
+| Data | Flow between client, network (TLS) and server | Plaintext | Encrypted | Hashed |
+|---|---|---|---|---|
+| Message | Sender client encrypts and signs the envelope, sends it over TLS to the server, which relays/stores the opaque envelope; the recipient client verifies and decrypts it. | Only on the sender and recipient clients. | End-to-end payload with AES-256-GCM; TLS protects transit; server stores ciphertext only. | Not applicable. |
+| Public key | Client uploads RSA/Ed25519 public keys over TLS; server publishes them; recipients fetch them and verify fingerprints out-of-band. | Public keys are public on the client, in transit, and in the server directory. | TLS protects transport only; public keys are not encrypted at rest. | Fingerprint is SHA-256 over both public keys. |
+| Password | Client sends the password to the server over TLS for registration/login; the server hashes it with Argon2id before storage. | Client input and server request memory only; never logged. | TLS protects transport only. | Salted Argon2id hash at rest. |
+| Session token | Server generates a random token and returns it over TLS; the client sends it as a Bearer token over TLS; the server stores only its hash. | Client memory and request memory; raw token is not stored server-side. | TLS protects transport only. | SHA-256 hash at rest. |
+| Private keys | Generated and kept on the client device; never sent over the network or to the server. | Only in client memory while unlocked. | Encrypted at rest in the local keystore; never in transit. | Not applicable. |
+
 ## 5. Assumptions
 
 TODO: state assumptions on vetted libraries, CSPRNG, uncompromised endpoints,
