@@ -1,6 +1,7 @@
-"""Command-line skeleton for the secure messaging client (Issue #7).
+"""Command-line interface skeleton for the secure messaging client.
 
-The subcommands are stubs wired to later issues. Passphrases will be prompted
+Identity/keystore setup is implemented; messaging, fingerprint, auth, and
+receive flows remain stubs wired to later issues. Passphrases are prompted
 interactively (never accepted as command-line arguments) and sensitive key
 material or plaintext is never logged.
 """
@@ -8,15 +9,23 @@ material or plaintext is never logged.
 from __future__ import annotations
 
 import argparse
+import getpass
 import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urlparse
 
-from securechat.keystore import default_keystore_path
+from securechat.keystore import (
+    KeystoreError,
+    default_keystore_path,
+    generate_keystore,
+    load_keystore,
+    save_keystore,
+)
 
 EXIT_OK = 0
+EXIT_ERROR = 1
 EXIT_USAGE = 2
 EXIT_NOT_IMPLEMENTED = 3
 
@@ -25,8 +34,6 @@ DEFAULT_SERVER_URL = "https://127.0.0.1:8443"
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 _STUB_ISSUES: dict[str, str] = {
-    "init": "#8",
-    "identity": "#8",
     "register": "#13",
     "login": "#13",
     "send": "#9, #10, #13, #15",
@@ -87,14 +94,14 @@ def build_parser() -> argparse.ArgumentParser:
     init_parser = subparsers.add_parser(
         "init",
         parents=[common],
-        help="create a new encrypted local keystore (wires into #8)",
+        help="create a new encrypted local keystore",
     )
     init_parser.add_argument("--username", required=True, type=_username_type)
 
     subparsers.add_parser(
         "identity",
         parents=[common],
-        help="show non-secret local identity metadata (wires into #8)",
+        help="show non-secret local identity metadata",
     )
 
     register_parser = subparsers.add_parser(
@@ -174,12 +181,60 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return build_parser().parse_args(argv)
 
 
+def _cmd_init(args: argparse.Namespace) -> int:
+    path: Path = args.keystore
+    if path.exists():
+        print(f"error: keystore already exists: {path}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        passphrase = getpass.getpass("New keystore passphrase: ")
+        confirmation = getpass.getpass("Confirm keystore passphrase: ")
+    except (EOFError, KeyboardInterrupt):
+        print("error: passphrase prompt cancelled", file=sys.stderr)
+        return EXIT_ERROR
+    if not passphrase:
+        print("error: passphrase must not be empty", file=sys.stderr)
+        return EXIT_ERROR
+    if passphrase != confirmation:
+        print("error: passphrases do not match", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        keystore = generate_keystore(args.username, passphrase)
+        saved_path = save_keystore(path, keystore)
+    except (KeystoreError, OSError) as exc:
+        print(f"error: could not create keystore: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    print(f"keystore created: {saved_path}")
+    print(f"username: {keystore.identity.username}")
+    print(f"rsa_key_id: {keystore.rsa.key_id}")
+    print(f"ed25519_key_id: {keystore.ed25519.key_id}")
+    return EXIT_OK
+
+
+def _cmd_identity(args: argparse.Namespace) -> int:
+    try:
+        keystore = load_keystore(args.keystore)
+    except (KeystoreError, OSError) as exc:
+        print(f"error: could not load keystore: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    print(f"username: {keystore.identity.username}")
+    print(f"created_at: {keystore.identity.created_at}")
+    print(f"schema_version: {keystore.schema_version}")
+    print(f"rsa_key_id: {keystore.rsa.key_id}")
+    print(f"ed25519_key_id: {keystore.ed25519.key_id}")
+    return EXIT_OK
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.command:
         parser.print_help(sys.stderr)
         return EXIT_USAGE
+    if args.command == "init":
+        return _cmd_init(args)
+    if args.command == "identity":
+        return _cmd_identity(args)
     issue = _STUB_ISSUES[args.command]
     print(
         f"error: '{args.command}' is not implemented yet (wired in {issue})",
@@ -190,6 +245,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 __all__ = [
     "DEFAULT_SERVER_URL",
+    "EXIT_ERROR",
     "EXIT_NOT_IMPLEMENTED",
     "EXIT_OK",
     "EXIT_USAGE",
