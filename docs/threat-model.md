@@ -18,14 +18,14 @@ keys.
 
 ## 2. Assets
 
-| Asset | Why it matters |
-|---|---|
-| Message contents | The primary confidentiality target. |
-| Private keys (RSA decryption, Ed25519 signing) | Compromise breaks confidentiality and authenticity. |
-| Passwords and passphrases | Protect accounts and the encrypted keystore. |
-| Public key directory / user-to-key binding | Correct binding prevents impersonation and key substitution. |
-| Session tokens | Grant authenticated access to the relay. |
-| Metadata (who, when, size) | Partially exposed; minimizing and bounding it matters. |
+| Asset | Sensitivity | Owner | Why it matters |
+|---|---|---|---|
+| Message contents | High | Sender/recipient | The primary confidentiality target. |
+| Private keys (RSA decryption, Ed25519 signing) | Critical | Key owner on their device | Compromise breaks confidentiality and authenticity. |
+| Passwords and passphrases | Critical | User | Protect accounts and the encrypted keystore. |
+| Public key directory / user-to-key binding | High for integrity | Server | Correct binding prevents impersonation and key substitution. |
+| Session tokens | Medium | User and server | Grant authenticated access to the relay. |
+| Metadata (who, when, size) | Medium | Server and network | Partially exposed; minimizing and bounding it matters. |
 
 ## 3. Adversaries
 
