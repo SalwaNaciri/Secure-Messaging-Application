@@ -14,8 +14,8 @@ Both members must be able to explain and defend every committed line during the 
   - `git config user.name "Your Name"`
   - `git config user.email "your-github-email@users.noreply.github.com"`
 - Before starting work:
-  - `git switch main`
-  - `git pull --rebase`
+  - `git switch develop`
+  - `git pull`
 - Use Conventional Commits: `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `ci:`.
 - Stage files explicitly. Never use `git add .`.
 - Never commit secrets, private keys, `.env`, `*.db`, `*.pem`, `*.key`, captures, or real personal data.
@@ -24,12 +24,14 @@ Both members must be able to explain and defend every committed line during the 
 ## Branch and PR rules
 
 - One issue → one branch → one PR.
-- Branch names: `m<phase>/<owner><issue>-<slug>`, for example `m0/b3-protocol-docs`.
+- Branch names: `m<phase>/<owner><issue>-<slug>`, for example `m0/a3-readme-project`.
+- Open PRs against `develop`.
 - PR body must include `Closes #<issue-number>`.
 - The other member reviews the PR.
 - Required before merge: CI green and 1 approval.
-- **No squash merges.** Use a merge commit or rebase-and-merge so individual commits remain visible.
+- **Merge commits only.** No squash merges, so individual commits remain visible.
 - Delete the branch after merge.
+- `develop` is merged into `main` at the end of each milestone.
 
 ## Choosing the next task
 
