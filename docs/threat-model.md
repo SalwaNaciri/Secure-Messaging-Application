@@ -48,7 +48,8 @@ keys.
 - **Network**: untrusted; TLS protects transport in addition to end-to-end
   encryption.
 - **Public key directory**: untrusted for binding; users verify fingerprints
-  out-of-band on first use (trust-on-first-use) and are alerted on change.
+  out-of-band on first use (trust-on-first-use), and the client refuses to
+  continue until the new fingerprint is verified out-of-band after a key change.
 
 ### Data flows
 
