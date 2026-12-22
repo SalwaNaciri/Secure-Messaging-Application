@@ -10,12 +10,12 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse, urlunparse
 from urllib.request import Request, urlopen
 
-from websockets.exceptions import WebSocketException
+from websockets.exceptions import ConnectionClosedOK, WebSocketException
 from websockets.sync.client import connect as ws_connect
 
 from securechat.fingerprints import PeerPublicKeys
@@ -169,11 +169,17 @@ def _send_ws_frame(connection: object, frame: Mapping[str, object]) -> None:
     connection.send(payload)  # type: ignore[attr-defined]
 
 
-def _receive_ws_frame(connection: object, deadline: float) -> Mapping[str, object]:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise NetworkError("timed out waiting for server")
-    raw = connection.recv(timeout=remaining)  # type: ignore[attr-defined]
+def _receive_ws_frame(
+    connection: object,
+    deadline: float | None,
+) -> Mapping[str, object]:
+    if deadline is None:
+        raw = connection.recv()  # type: ignore[attr-defined]
+    else:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise NetworkError("timed out waiting for server")
+        raw = connection.recv(timeout=remaining)  # type: ignore[attr-defined]
     return _parse_ws_frame(raw)
 
 
@@ -193,6 +199,27 @@ def _ws_error(frame: Mapping[str, object]) -> ApiError:
         code, message = mapping[server_code]
         return ApiError(message, code=code)
     return ApiError("server rejected the message", code="server_error")
+
+
+def _authenticate_ws(
+    connection: object,
+    token: str,
+    expected_username: str,
+    deadline: float,
+) -> None:
+    _send_ws_frame(connection, {"type": "auth", "token": token})
+    while True:
+        frame = _receive_ws_frame(connection, deadline)
+        kind = frame.get("type")
+        if kind == "ready":
+            if frame.get("username") != expected_username:
+                raise ApiError(
+                    "server authenticated a different username",
+                    code="invalid_response",
+                )
+            return
+        if kind == "error":
+            raise _ws_error(frame)
 
 
 class ApiClient:
@@ -367,19 +394,7 @@ class ApiClient:
                 close_timeout=timeout,
                 max_size=MAX_RESPONSE_BYTES,
             ) as connection:
-                _send_ws_frame(connection, {"type": "auth", "token": token})
-                while True:
-                    frame = _receive_ws_frame(connection, deadline)
-                    kind = frame.get("type")
-                    if kind == "ready":
-                        if frame.get("username") != envelope.sender_id:
-                            raise ApiError(
-                                "server authenticated a different username",
-                                code="invalid_response",
-                            )
-                        break
-                    if kind == "error":
-                        raise _ws_error(frame)
+                _authenticate_ws(connection, token, envelope.sender_id, deadline)
                 _send_ws_frame(
                     connection,
                     {
@@ -407,6 +422,49 @@ class ApiClient:
                         return server_id
                     if kind == "error":
                         raise _ws_error(frame)
+        except (WebSocketException, TimeoutError, OSError):
+            raise NetworkError("connection to server failed or timed out") from None
+
+    def receive_envelopes(
+        self,
+        token: str,
+        *,
+        expected_username: str,
+    ) -> Iterator[object]:
+        """Yield raw envelope objects from the live authenticated relay stream."""
+        if not _valid_token(token):
+            raise ClientValidationError("session token is invalid")
+        validated_username = _validate_peer_username(expected_username)
+        return self._receive_envelopes(token, validated_username)
+
+    def _receive_envelopes(
+        self,
+        token: str,
+        expected_username: str,
+    ) -> Iterator[object]:
+        deadline = time.monotonic() + WS_TIMEOUT_SECONDS
+        try:
+            with ws_connect(
+                _websocket_url(self.server_url),
+                open_timeout=WS_TIMEOUT_SECONDS,
+                close_timeout=WS_TIMEOUT_SECONDS,
+                max_size=MAX_RESPONSE_BYTES,
+            ) as connection:
+                _authenticate_ws(connection, token, expected_username, deadline)
+                while True:
+                    frame = _receive_ws_frame(connection, None)
+                    kind = frame.get("type")
+                    if kind == "message":
+                        yield frame.get("envelope")
+                    elif kind == "error":
+                        raise _ws_error(frame)
+                    else:
+                        raise ApiError(
+                            "invalid response from server",
+                            code="invalid_response",
+                        )
+        except ConnectionClosedOK:
+            return
         except (WebSocketException, TimeoutError, OSError):
             raise NetworkError("connection to server failed or timed out") from None
 

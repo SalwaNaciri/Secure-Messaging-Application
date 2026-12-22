@@ -1,10 +1,11 @@
 """Command-line interface for the secure messaging client.
 
-Identity/keystore setup, server authentication, key publication, and message
-sending are implemented; receive and fingerprint commands remain stubs wired
-to later issues. Passphrases and server passwords are prompted interactively
-(never accepted as command-line arguments) and sensitive key material,
-passwords, plaintext, or session tokens are never logged.
+Identity/keystore setup, server authentication, key publication, message
+sending, and live verified inbox display are implemented; the fingerprint
+command remains a stub wired to a later issue. Passphrases and server passwords
+are prompted interactively (never accepted as command-line arguments) and
+sensitive key material, passwords, plaintext, or session tokens are never
+logged.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from urllib.parse import urlparse
 
 from securechat.client import ApiClient, ClientError, validate_register_username
 from securechat.counters import CounterError, CounterStore, default_counter_path
+from securechat.inbox import InboxProcessor, InboxRejection, InboxStateError
 from securechat.key_exchange import KeyExchangeError, server_key_payload
 from securechat.keystore import (
     Keystore,
@@ -29,6 +31,7 @@ from securechat.keystore import (
     save_keystore,
     unlock_keystore,
 )
+from securechat.replay import ReplayGuard, ReplayStateError, default_replay_path
 from securechat.sending import OutboundMessageError, build_signed_envelope
 from securechat.session import Session, SessionError, SessionStore, default_session_path
 from securechat.tofu import TofuError, TofuStore, default_tofu_path
@@ -43,7 +46,6 @@ DEFAULT_SERVER_URL = "https://127.0.0.1:8443"
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 _STUB_ISSUES: dict[str, str] = {
-    "inbox": "#13, #15, #16",
     "fingerprint": "#14",
 }
 
@@ -153,13 +155,18 @@ def build_parser() -> argparse.ArgumentParser:
     inbox_parser = subparsers.add_parser(
         "inbox",
         parents=[common],
-        help="verify, decrypt, and display inbox messages (wires into #13, #15, #16)",
+        help="verify, decrypt, and display incoming messages",
     )
     inbox_parser.add_argument(
         "--server",
         type=_server_url_type,
         default=DEFAULT_SERVER_URL,
         metavar="URL",
+    )
+    inbox_parser.add_argument(
+        "--once",
+        action="store_true",
+        help="process one incoming message frame and exit",
     )
 
     fingerprint_parser = subparsers.add_parser(
@@ -443,6 +450,90 @@ def _cmd_send(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_inbox(args: argparse.Namespace) -> int:
+    try:
+        keystore = load_keystore(args.keystore)
+    except (KeystoreError, OSError) as exc:
+        print(f"error: could not load keystore: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    username = keystore.identity.username
+    try:
+        session_store = SessionStore.load(default_session_path())
+    except (SessionError, OSError) as exc:
+        print(f"error: could not load session store: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    session = session_store.get_valid(args.server, username)
+    if session is None:
+        print(
+            f"error: not logged in as {username}; run "
+            f"'securechat login --username {username} --server {args.server}' first",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+    try:
+        tofu = TofuStore.load(default_tofu_path())
+    except (TofuError, OSError) as exc:
+        print(f"error: could not load TOFU store: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        replay = ReplayGuard(state_path=default_replay_path())
+    except (ReplayStateError, OSError) as exc:
+        print(f"error: could not load replay state: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    passphrase = _prompt_password("Keystore passphrase: ")
+    if passphrase is None:
+        return EXIT_ERROR
+    if not passphrase:
+        print("error: keystore passphrase must not be empty", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        unlocked = unlock_keystore(keystore, passphrase)
+    except (KeystoreError, OSError) as exc:
+        print(f"error: could not unlock keystore: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        client = ApiClient(args.server)
+    except ClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    processor = InboxProcessor(
+        keystore=keystore,
+        unlocked=unlocked,
+        tofu=tofu,
+        replay=replay,
+        lookup_keys=client.lookup_keys,
+    )
+    stream = None
+    try:
+        stream = client.receive_envelopes(
+            session.token,
+            expected_username=username,
+        )
+        for raw_envelope in stream:
+            try:
+                message = processor.process(raw_envelope)
+            except InboxRejection as exc:
+                print(f"rejected message: {exc.reason}", file=sys.stderr)
+            except InboxStateError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return EXIT_ERROR
+            else:
+                print(f"{message.sender}: {message.plaintext}", flush=True)
+            if args.once:
+                break
+    except ClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except KeyboardInterrupt:
+        return EXIT_OK
+    finally:
+        if stream is not None:
+            close = getattr(stream, "close", None)
+            if close is not None:
+                close()
+    return EXIT_OK
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -459,6 +550,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_login(args)
     if args.command == "send":
         return _cmd_send(args)
+    if args.command == "inbox":
+        return _cmd_inbox(args)
     issue = _STUB_ISSUES[args.command]
     print(
         f"error: '{args.command}' is not implemented yet (wired in {issue})",
