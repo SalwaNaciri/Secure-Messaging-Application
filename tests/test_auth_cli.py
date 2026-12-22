@@ -120,7 +120,16 @@ def _successful_auth_routes() -> dict[str, Callable[[Request], FakeResponse]]:
         assert request.get_header("Authorization") == f"Bearer {TOKEN}"
         return _json_response(200, {"username": "alice"})
 
-    return {"/register": register, "/login": login, "/me": me}
+    def keys(request: Request) -> FakeResponse:
+        assert request.get_method() == "PUT"
+        assert request.get_header("Authorization") == f"Bearer {TOKEN}"
+        payload = json.loads(request.data)
+        assert set(payload) == {"rsa_public_pem", "ed25519_public_b64"}
+        assert payload["rsa_public_pem"].startswith("-----BEGIN PUBLIC KEY-----")
+        assert payload["rsa_public_pem"].endswith("-----END PUBLIC KEY-----\n")
+        return _json_response(200, {"username": "alice", "status": "published"})
+
+    return {"/register": register, "/login": login, "/me": me, "/keys": keys}
 
 
 def test_register_logs_in_and_saves_session_without_secrets(
@@ -149,9 +158,11 @@ def test_register_logs_in_and_saves_session_without_secrets(
         "/register",
         "/login",
         "/me",
+        "/keys",
     ]
     assert prompts == ["Server password: ", "Confirm server password: "]
     assert "registered: alice" in captured.out
+    assert "keys published: alice" in captured.out
     assert "logged in: alice" in captured.out
     assert PASSWORD not in captured.out + captured.err
     assert TOKEN not in captured.out + captured.err
@@ -320,6 +331,46 @@ def test_register_reports_login_failure_after_account_creation(
     assert "account registered, but login failed: invalid username or password" in captured.err
     assert PASSWORD not in captured.out + captured.err
     assert [urlparse(request.full_url).path for request in calls] == ["/register", "/login"]
+    assert not session_path.exists()
+
+
+def test_register_reports_key_publication_failure_without_saving_session(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    keystore_path: Path,
+) -> None:
+    session_path = _session_file(monkeypatch, tmp_path)
+    _set_prompts(monkeypatch, PASSWORD, PASSWORD)
+    routes = _successful_auth_routes()
+
+    def failed_keys(request: Request) -> FakeResponse:
+        raise _http_error(422, request, {"detail": [{"input": PASSWORD}]})
+
+    routes["/keys"] = failed_keys
+    calls = _install_server(monkeypatch, routes)
+    code = main(
+        [
+            "register",
+            "--username",
+            "alice",
+            "--keystore",
+            str(keystore_path),
+            "--server",
+            SERVER,
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == EXIT_ERROR
+    assert "account registered, but key publication failed" in captured.err
+    assert PASSWORD not in captured.out + captured.err
+    assert TOKEN not in captured.out + captured.err
+    assert [urlparse(request.full_url).path for request in calls] == [
+        "/register",
+        "/login",
+        "/me",
+        "/keys",
+    ]
     assert not session_path.exists()
 
 
