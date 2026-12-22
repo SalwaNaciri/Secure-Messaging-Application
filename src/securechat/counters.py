@@ -103,9 +103,7 @@ class CounterStore:
                 raise CounterValidationError("counters must be a mapping")
             for key, value in counters.items():
                 if not isinstance(key, tuple) or len(key) != 3:
-                    raise CounterValidationError(
-                        "counter keys must be (server, sender, recipient)"
-                    )
+                    raise CounterValidationError("counter keys must be (server, sender, recipient)")
                 server, sender, recipient = key
                 normalized = (
                     _validate_server(server),

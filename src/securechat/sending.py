@@ -43,9 +43,7 @@ def build_signed_envelope(
     sender_id = keystore.identity.username
     recipient_id = peer_keys.username
     resolved_message_id = str(uuid.uuid4()) if message_id is None else message_id
-    resolved_timestamp = (
-        time.time_ns() // 1_000_000 if timestamp is None else timestamp
-    )
+    resolved_timestamp = time.time_ns() // 1_000_000 if timestamp is None else timestamp
     try:
         recipient_rsa_key, _ = load_peer_key_objects(peer_keys)
         encrypted = encrypt_message(

@@ -378,10 +378,7 @@ def test_send_refuses_unpinned_contact_without_network_or_silent_pin(
     )
     captured = capsys.readouterr()
     assert code == EXIT_ERROR
-    assert (
-        "contact 'bob' is not pinned; run 'securechat fingerprint bob' first"
-        in captured.err
-    )
+    assert "contact 'bob' is not pinned; run 'securechat fingerprint bob' first" in captured.err
     assert PLAINTEXT not in captured.out + captured.err
     assert not tofu_path.exists()
     assert not counter_path.exists()

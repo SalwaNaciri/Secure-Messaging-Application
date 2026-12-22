@@ -86,18 +86,12 @@ def _normalize_server_url(value: str) -> str:
 def validate_register_username(username: str) -> str:
     """Validate a username against the server's registration rule."""
     if not isinstance(username, str) or _SERVER_USERNAME_RE.fullmatch(username) is None:
-        raise ClientValidationError(
-            "username must match ^[a-z0-9_]{3,32}$ for server registration"
-        )
+        raise ClientValidationError("username must match ^[a-z0-9_]{3,32}$ for server registration")
     return username
 
 
 def _validate_login_username(username: object) -> str:
-    if (
-        not isinstance(username, str)
-        or not username
-        or len(username) > MAX_LOGIN_USERNAME_LENGTH
-    ):
+    if not isinstance(username, str) or not username or len(username) > MAX_LOGIN_USERNAME_LENGTH:
         raise ClientValidationError("username must be 1-64 characters")
     return username
 
@@ -114,14 +108,8 @@ def _validate_register_password(password: object) -> str:
 
 
 def _validate_login_password(password: object) -> str:
-    if (
-        not isinstance(password, str)
-        or not password
-        or len(password) > PASSWORD_MAX_LENGTH
-    ):
-        raise ClientValidationError(
-            f"server password must be 1-{PASSWORD_MAX_LENGTH} characters"
-        )
+    if not isinstance(password, str) or not password or len(password) > PASSWORD_MAX_LENGTH:
+        raise ClientValidationError(f"server password must be 1-{PASSWORD_MAX_LENGTH} characters")
     return password
 
 

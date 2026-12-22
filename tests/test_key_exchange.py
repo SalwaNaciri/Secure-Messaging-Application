@@ -68,14 +68,12 @@ def test_load_peer_key_objects_returns_matching_public_keys(keystore: Keystore) 
     original_ed = serialization.load_der_public_key(
         decode_b64url(keystore.ed25519.public_key, field="ed25519_public_key")
     )
-    assert (
-        rsa_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
-        == original_rsa.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
-    )
-    assert (
-        ed_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
-        == original_ed.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
-    )
+    assert rsa_key.public_bytes(
+        Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+    ) == original_rsa.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    assert ed_key.public_bytes(
+        Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+    ) == original_ed.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
 
 
 def test_server_key_payload_rejects_invalid_keystore_type() -> None:

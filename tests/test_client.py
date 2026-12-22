@@ -580,9 +580,7 @@ def test_send_envelope_rejects_bad_ready_and_bad_ack(
         {"type": "ack", "id": MESSAGE_ID, "status": "delivered", "server_id": ""},
     ]
     for ack in bad_acks:
-        connection = FakeWebSocket(
-            [{"type": "ready", "username": "alice"}, ack]
-        )
+        connection = FakeWebSocket([{"type": "ready", "username": "alice"}, ack])
         _install_ws(monkeypatch, connection)
         with pytest.raises(ApiError) as exc_info:
             ApiClient(SERVER).send_envelope("session-token", "bob", _envelope())
@@ -751,5 +749,3 @@ def test_receive_envelopes_validates_before_connecting(
         client.receive_envelopes("bad token", expected_username="alice")
     with pytest.raises(ClientValidationError):
         client.receive_envelopes("session-token", expected_username="bad/user")
-
-
