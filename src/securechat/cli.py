@@ -1,9 +1,10 @@
-"""Command-line interface skeleton for the secure messaging client.
+"""Command-line interface for the secure messaging client.
 
-Identity/keystore setup is implemented; messaging, fingerprint, auth, and
-receive flows remain stubs wired to later issues. Passphrases are prompted
-interactively (never accepted as command-line arguments) and sensitive key
-material or plaintext is never logged.
+Identity/keystore setup and server authentication are implemented; messaging,
+fingerprint, and receive flows remain stubs wired to later issues. Passphrases
+and server passwords are prompted interactively (never accepted as
+command-line arguments) and sensitive key material, passwords, plaintext, or
+session tokens are never logged.
 """
 
 from __future__ import annotations
@@ -16,13 +17,16 @@ from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urlparse
 
+from securechat.client import ApiClient, ClientError, validate_register_username
 from securechat.keystore import (
+    Keystore,
     KeystoreError,
     default_keystore_path,
     generate_keystore,
     load_keystore,
     save_keystore,
 )
+from securechat.session import Session, SessionError, SessionStore, default_session_path
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -34,8 +38,6 @@ DEFAULT_SERVER_URL = "https://127.0.0.1:8443"
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 _STUB_ISSUES: dict[str, str] = {
-    "register": "#13",
-    "login": "#13",
     "send": "#9, #10, #13, #15",
     "inbox": "#13, #15, #16",
     "fingerprint": "#14",
@@ -107,7 +109,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_parser = subparsers.add_parser(
         "register",
         parents=[common],
-        help="register an account and publish public keys (wires into #13)",
+        help="register an account and log in",
     )
     register_parser.add_argument("--username", required=True, type=_username_type)
     register_parser.add_argument(
@@ -120,7 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
     login_parser = subparsers.add_parser(
         "login",
         parents=[common],
-        help="authenticate against the server (wires into #13)",
+        help="authenticate against the server",
     )
     login_parser.add_argument("--username", required=True, type=_username_type)
     login_parser.add_argument(
@@ -225,6 +227,112 @@ def _cmd_identity(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _load_local_identity(path: Path, username: str) -> Keystore | None:
+    try:
+        keystore = load_keystore(path)
+    except (KeystoreError, OSError) as exc:
+        print(f"error: could not load keystore: {exc}", file=sys.stderr)
+        return None
+    if keystore.identity.username != username:
+        print(
+            f"error: keystore username is '{keystore.identity.username}', not '{username}'",
+            file=sys.stderr,
+        )
+        return None
+    return keystore
+
+
+def _prompt_password(prompt: str) -> str | None:
+    try:
+        return getpass.getpass(prompt)
+    except (EOFError, KeyboardInterrupt):
+        print("error: password prompt cancelled", file=sys.stderr)
+        return None
+
+
+def _persist_session(session: Session) -> bool:
+    path = default_session_path()
+    try:
+        store = SessionStore.load(path)
+        store.put(session)
+        store.save(path)
+    except (SessionError, OSError) as exc:
+        print(f"error: could not save session: {exc}", file=sys.stderr)
+        return False
+    return True
+
+
+def _cmd_register(args: argparse.Namespace) -> int:
+    if _load_local_identity(args.keystore, args.username) is None:
+        return EXIT_ERROR
+    try:
+        validate_register_username(args.username)
+    except ClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    password = _prompt_password("Server password: ")
+    if password is None:
+        return EXIT_ERROR
+    confirmation = _prompt_password("Confirm server password: ")
+    if confirmation is None:
+        return EXIT_ERROR
+    if not password:
+        print("error: server password must not be empty", file=sys.stderr)
+        return EXIT_ERROR
+    if password != confirmation:
+        print("error: server passwords do not match", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        client = ApiClient(args.server)
+    except ClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        client.register(args.username, password)
+    except ClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        session = client.login(args.username, password)
+        confirmed_username = client.me(session.token)
+    except ClientError as exc:
+        print(f"error: account registered, but login failed: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    if confirmed_username != args.username:
+        print("error: server returned a different username", file=sys.stderr)
+        return EXIT_ERROR
+    if not _persist_session(session):
+        return EXIT_ERROR
+    print(f"registered: {args.username}")
+    print(f"logged in: {args.username}")
+    return EXIT_OK
+
+
+def _cmd_login(args: argparse.Namespace) -> int:
+    if _load_local_identity(args.keystore, args.username) is None:
+        return EXIT_ERROR
+    password = _prompt_password("Server password: ")
+    if password is None:
+        return EXIT_ERROR
+    if not password:
+        print("error: server password must not be empty", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        client = ApiClient(args.server)
+        session = client.login(args.username, password)
+        confirmed_username = client.me(session.token)
+    except ClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    if confirmed_username != args.username:
+        print("error: server returned a different username", file=sys.stderr)
+        return EXIT_ERROR
+    if not _persist_session(session):
+        return EXIT_ERROR
+    print(f"logged in: {args.username}")
+    return EXIT_OK
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -235,6 +343,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_init(args)
     if args.command == "identity":
         return _cmd_identity(args)
+    if args.command == "register":
+        return _cmd_register(args)
+    if args.command == "login":
+        return _cmd_login(args)
     issue = _STUB_ISSUES[args.command]
     print(
         f"error: '{args.command}' is not implemented yet (wired in {issue})",
