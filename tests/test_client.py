@@ -9,6 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 import pytest
+from websockets.exceptions import ConnectionClosedOK
 
 from securechat.client import (
     MAX_RESPONSE_BYTES,
@@ -621,4 +622,134 @@ def test_send_envelope_validates_before_connecting(
         client.send_envelope("session-token", "bob", _envelope(recipient="carol"))
     with pytest.raises(ClientValidationError):
         client.send_envelope("session-token", "bob", object())  # type: ignore[arg-type]
+
+
+def test_receive_envelopes_authenticates_and_streams_envelopes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    envelope = _envelope()
+    connection = FakeWebSocket(
+        [
+            {"type": "ready", "username": "alice"},
+            {
+                "type": "message",
+                "server_id": "server-id-1",
+                "from": "alice",
+                "received_at": 1765929600,
+                "envelope": envelope.to_dict(),
+            },
+        ]
+    )
+    calls = _install_ws(monkeypatch, connection)
+    stream = ApiClient("https://example.test:8443/").receive_envelopes(
+        "session-token",
+        expected_username="alice",
+    )
+    assert next(stream) == envelope.to_dict()
+    assert calls == [
+        (
+            "wss://example.test:8443/ws",
+            {"open_timeout": 10.0, "close_timeout": 10.0, "max_size": MAX_RESPONSE_BYTES},
+        )
+    ]
+    assert connection.sent == [{"type": "auth", "token": "session-token"}]
+    stream.close()
+    assert connection.closed is True
+
+
+def test_receive_envelopes_maps_handshake_errors_and_bad_frames(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cases = [
+        ([{"type": "error", "code": "unauthorized"}], "invalid_session"),
+        ([{"type": "ready", "username": "bob"}], "invalid_response"),
+        (
+            [
+                {"type": "ready", "username": "alice"},
+                {"type": "error", "code": "recipient_offline"},
+            ],
+            "recipient_offline",
+        ),
+        (
+            [
+                {"type": "ready", "username": "alice"},
+                {"type": "ack", "id": MESSAGE_ID, "status": "delivered", "server_id": "id"},
+            ],
+            "invalid_response",
+        ),
+    ]
+    for incoming, code in cases:
+        connection = FakeWebSocket(incoming)
+        _install_ws(monkeypatch, connection)
+        stream = ApiClient(SERVER).receive_envelopes(
+            "session-token",
+            expected_username="alice",
+        )
+        with pytest.raises(ApiError) as exc_info:
+            list(stream)
+        assert exc_info.value.code == code
+        assert "session-token" not in str(exc_info.value)
+
+
+def test_receive_envelopes_maps_timeout_and_connection_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_ws(monkeypatch, FakeWebSocket([{"type": "ready", "username": "alice"}]))
+    stream = ApiClient(SERVER).receive_envelopes(
+        "session-token",
+        expected_username="alice",
+    )
+    with pytest.raises(NetworkError):
+        list(stream)
+
+    def fail_connect(uri: str, **kwargs: object) -> FakeWebSocket:
+        raise OSError("connection refused")
+
+    monkeypatch.setattr("securechat.client.ws_connect", fail_connect)
+    stream = ApiClient(SERVER).receive_envelopes(
+        "session-token",
+        expected_username="alice",
+    )
+    with pytest.raises(NetworkError):
+        list(stream)
+
+
+def test_receive_envelopes_ends_cleanly_on_normal_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class CleanCloseWebSocket(FakeWebSocket):
+        def recv(self, timeout: float | None = None) -> str:
+            if not self.incoming:
+                raise ConnectionClosedOK(None, None)
+            return super().recv(timeout)
+
+    envelope = _envelope()
+    connection = CleanCloseWebSocket(
+        [
+            {"type": "ready", "username": "alice"},
+            {"type": "message", "envelope": envelope.to_dict()},
+        ]
+    )
+    _install_ws(monkeypatch, connection)
+    stream = ApiClient(SERVER).receive_envelopes(
+        "session-token",
+        expected_username="alice",
+    )
+    assert list(stream) == [envelope.to_dict()]
+    assert connection.closed is True
+
+
+def test_receive_envelopes_validates_before_connecting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_connect(uri: str, **kwargs: object) -> FakeWebSocket:
+        raise AssertionError("websocket must not be opened")
+
+    monkeypatch.setattr("securechat.client.ws_connect", fail_connect)
+    client = ApiClient(SERVER)
+    with pytest.raises(ClientValidationError):
+        client.receive_envelopes("bad token", expected_username="alice")
+    with pytest.raises(ClientValidationError):
+        client.receive_envelopes("session-token", expected_username="bad/user")
+
 
