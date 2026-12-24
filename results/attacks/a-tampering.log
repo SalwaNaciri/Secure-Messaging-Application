@@ -1,0 +1,9 @@
+scenario: a. tampering
+result: PASS
+observed_rejection_codes: bad-signature, bad-signature, bad-signature, bad-signature
+baseline delivery: accepted
+ciphertext: observed=bad-signature expected=bad-signature state_unchanged=yes plaintext_leaked=no
+header-recipient: observed=bad-signature expected=bad-signature state_unchanged=yes plaintext_leaked=no
+header-counter: observed=bad-signature expected=bad-signature state_unchanged=yes plaintext_leaked=no
+signature: observed=bad-signature expected=bad-signature state_unchanged=yes plaintext_leaked=no
+legitimate-follow-up: accepted last_counter=1

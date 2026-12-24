@@ -1,0 +1,14 @@
+scenario: d. server visibility
+result: PASS
+observed_rejection_codes: no-leak
+recipient-decrypted-message: yes
+server-activity-observed: yes
+db-files-scanned: 3
+db-canary-present: no
+db-plaintext-present: no
+logs-scanned: 10
+logs-canary-present: no
+logs-plaintext-present: no
+raw-frames-scanned: 3
+raw-frames-canary-present: no
+raw-frames-plaintext-present: no
