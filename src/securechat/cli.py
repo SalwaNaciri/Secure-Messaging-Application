@@ -41,7 +41,7 @@ EXIT_ERROR = 1
 EXIT_USAGE = 2
 EXIT_NOT_IMPLEMENTED = 3
 
-DEFAULT_SERVER_URL = "https://127.0.0.1:8443"
+DEFAULT_SERVER_URL = "http://127.0.0.1:8443"
 
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 

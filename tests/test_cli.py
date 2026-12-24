@@ -44,6 +44,10 @@ def test_parse_register_and_login(command: str) -> None:
     assert args.server == "https://example.test:8443"
 
 
+def test_default_server_url_uses_plain_http() -> None:
+    assert DEFAULT_SERVER_URL == "http://127.0.0.1:8443"
+
+
 def test_parse_send_and_inbox() -> None:
     send = parse_args(["send", "bob", "hello", "--server", DEFAULT_SERVER_URL])
     assert send.command == "send"
