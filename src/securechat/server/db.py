@@ -3,7 +3,7 @@
 Tables:
 
 - ``users``: account name and Argon2id password hash (never the password),
-  plus counters reserved for rate limiting and lockout (#35).
+  consecutive failed-login counter and account lock expiry.
 - ``public_keys``: each user's published RSA-3072 encryption key and Ed25519
   signing key. The server is not trusted for this binding: clients verify
   fingerprints themselves (trust on first use).

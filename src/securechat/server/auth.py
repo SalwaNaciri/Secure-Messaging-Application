@@ -4,10 +4,11 @@ Endpoints:
 
 - ``POST /register`` ``{username, password}`` → 201 ``{username}``; 409 if taken.
 - ``POST /login`` ``{username, password}`` → 200 ``{token, token_type, expires_at}``;
-  401 with the same generic message for an unknown user or a wrong password.
+  401 with the same generic message for an unknown user, a wrong password or a
+  locked account.
 - ``GET /me`` (``Authorization: Bearer <token>``) → ``{username}``.
 
-Rate limiting and lockout are added in #35, logout/revocation in #34.
+Login lockout is implemented in #35; logout/revocation in #34.
 """
 
 import sqlite3
@@ -72,13 +73,39 @@ def register(body: Credentials, request: Request) -> dict:
 @router.post("/login")
 def login(body: LoginRequest, request: Request) -> dict:
     db = _db(request)
+    settings = request.app.state.settings
+    now = int(settings.clock())
     row = db.execute(
-        "SELECT id, password_hash FROM users WHERE username = ?", (body.username,)
+        "SELECT id, password_hash, failed_attempts, locked_until FROM users WHERE username = ?",
+        (body.username,),
     ).fetchone()
     passwords = _passwords(request)
-    if not passwords.verify(row["password_hash"] if row else None, body.password):
+    verified = passwords.verify(row["password_hash"] if row else None, body.password)
+    if row is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, INVALID_CREDENTIALS)
 
+    locked_until = row["locked_until"]
+    if locked_until is not None and locked_until > now:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, INVALID_CREDENTIALS)
+
+    if not verified:
+        expired_lock = locked_until is not None
+        attempts = (0 if expired_lock else row["failed_attempts"]) + 1
+        new_locked_until = (
+            now + settings.login_lockout_seconds
+            if attempts >= settings.login_max_failures
+            else None
+        )
+        db.execute(
+            "UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?",
+            (attempts, new_locked_until, row["id"]),
+        )
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, INVALID_CREDENTIALS)
+
+    db.execute(
+        "UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE id = ?",
+        (row["id"],),
+    )
     if passwords.needs_rehash(row["password_hash"]):
         db.execute(
             "UPDATE users SET password_hash = ? WHERE id = ?",
@@ -86,8 +113,7 @@ def login(body: LoginRequest, request: Request) -> dict:
         )
 
     token, token_hash = new_session_token()
-    now = int(time.time())
-    expires_at = now + request.app.state.settings.session_ttl_seconds
+    expires_at = now + settings.session_ttl_seconds
     db.execute(
         "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
         (token_hash, row["id"], now, expires_at),
@@ -95,14 +121,20 @@ def login(body: LoginRequest, request: Request) -> dict:
     return {"token": token, "token_type": "bearer", "expires_at": expires_at}
 
 
-def user_for_token(db: sqlite3.Connection, token: str | None) -> User | None:
+def user_for_token(
+    db: sqlite3.Connection,
+    token: str | None,
+    *,
+    now: int | None = None,
+) -> User | None:
     """Return the user of a valid session, or None if missing, expired or revoked."""
     if not token:
         return None
+    current = int(time.time()) if now is None else now
     row = db.execute(
         "SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id "
         "WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?",
-        (hash_token(token), int(time.time())),
+        (hash_token(token), current),
     ).fetchone()
     return User(row["id"], row["username"]) if row else None
 
@@ -111,7 +143,11 @@ def current_user(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
 ) -> User:
-    user = user_for_token(_db(request), credentials.credentials if credentials else None)
+    user = user_for_token(
+        _db(request),
+        credentials.credentials if credentials else None,
+        now=int(request.app.state.settings.clock()),
+    )
     if user is None:
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
