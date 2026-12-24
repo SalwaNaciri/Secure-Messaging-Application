@@ -85,8 +85,60 @@ see once TLS terminates at the server.
 
 ## 6. Out-of-scope threats and limitations
 
-TODO: list metadata protection, denial of service, runtime endpoint compromise,
-forward secrecy, side channels, key revocation and group/multi-device messaging.
+- **Transport security**: TLS is not implemented. The server listens on plain
+  HTTP/WebSocket (local runs use `http://127.0.0.1:<port>`), so passwords,
+  session tokens, public keys, envelope headers and metadata are exposed on an
+  untrusted network. End-to-end encryption still protects message contents, but
+  the prototype must only be used on loopback or a trusted local network.
+- **Metadata protection**: the relay sees who talks to whom, when, how often,
+  and approximate envelope sizes, as well as account names and public keys. It
+  implements no padding, cover traffic, sealed sender or other metadata hiding.
+- **Denial of service and abuse**: there is no rate limiting or account lockout.
+  The schema reserves `failed_attempts` and `locked_until`, and the client maps
+  423/429 responses, but the server never enforces either limit. Unlimited
+  registration and login attempts can also consume CPU and memory through
+  Argon2id. The relay only bounds individual frames (64 KiB) and the WebSocket
+  auth wait (10 seconds); availability is out of scope.
+- **Offline delivery**: no offline queue is implemented. The schema contains an
+  unused `message_queue` table, and the relay answers `recipient_offline` when
+  no live socket exists; there is no store, retry or later delivery, so message
+  loss and availability are out of scope.
+- **Compromised endpoint at runtime**: malware, administrator access, a
+  debugger or a compromised host can read plaintext, decrypted private keys,
+  passphrases and session tokens from memory or intercept the display. Python
+  offers no secure memory wiping or remote attestation, so runtime endpoint
+  compromise is out of scope.
+- **Forward secrecy**: not implemented. Every message uses a fresh AES-256-GCM
+  key, but that key is wrapped with the recipient's long-term RSA-3072 public
+  key. Recovery of that static private key later decrypts previously recorded
+  ciphertexts; there is no X25519 exchange, ratchet or post-compromise security.
+- **Key and session recovery/revocation**: there is no PKI, revocation service,
+  password-change/reset flow or logout/revocation endpoint. Sessions are
+  checked for expiry and `revoked_at`, but Bearer tokens stay valid until their
+  TTL (one hour by default) unless the database is changed directly. Republishing
+  `PUT /keys` overwrites the stored keys with no history; peers' TOFU check
+  rejects the change until a manual reset/repin after out-of-band verification.
+  A lost keystore passphrase or lost private key cannot be recovered.
+- **Multi-device and group messaging**: the protocol is two-party only. There
+  is no group key management, multi-device key synchronization, device linking
+  or verification; each username has one published RSA/Ed25519 key pair.
+- **Side channels**: timing, cache, power and memory side channels in Python,
+  the host or the cryptographic libraries are out of scope. Beyond using vetted
+  primitives and a dummy Argon2id verification for unknown usernames, the
+  application does not claim hardened constant-time behavior throughout.
+- **Ed25519 key validation ambiguity**: validation accepts any 32 raw bytes as
+  an Ed25519 public key. A 32-byte private seed has the same length and is also
+  accepted by the public-key parser, so the server cannot detect a client that
+  mistakenly publishes its private seed; seed secrecy depends on client-side
+  handling.
+- **Validation error reflection**: FastAPI/Pydantic validation failures return
+  HTTP 422 with the submitted `input`. A malformed registration or oversized
+  login payload can therefore echo the submitted password back in the response
+  body; the app does not override the default error handler to redact it.
+- **Attack lab isolation**: attack evidence is produced by an in-process local
+  relay on `127.0.0.1` with temporary storage and synthetic keys. There is no
+  Docker or network-isolated lab, and real-network attacker behavior is not
+  modeled.
 
 ## 7. Threat to control mapping
 
