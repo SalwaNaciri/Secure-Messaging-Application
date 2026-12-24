@@ -180,3 +180,124 @@ Test collection on the repository snapshots gave the following totals. They are 
 `.github/workflows/ci.yml` runs on pushes to `main` and `develop` and on every pull request. On `ubuntu-latest` with Python 3.11 it installs the project with development dependencies (`pip install -e ".[dev]"`), runs `ruff check .`, `ruff format --check .` and `pytest`; the pytest wrapper exits successfully on exit code 5 only to tolerate the initial no-tests stage of the project. The repository also includes `.pre-commit-config.yaml` with whitespace/EOF/YAML/large-file checks, Ruff hooks and a `gitleaks` hook for local secret scanning; the GitHub Actions workflow itself runs linting, formatting and tests rather than invoking pre-commit.
 
 The team workflow in `CONTRIBUTING.md` uses one issue per branch, branch names of the form `m<phase>/<owner><issue>-<slug>`, Conventional Commit messages, explicit file staging, no committed secrets or private keys, review by the other member, required green CI and approval before merge, merge commits only (no squash), branch deletion after merge, and a `develop` to `main` merge at milestone boundaries. The repository provides `.env.example` for configuration without secrets. All open feature PRs #63–#68 had successful `lint-and-test` checks at the time of writing; they were not merged into `develop`, which is why this report distinguishes the integrated baseline from the reviewed branches.
+
+---
+
+## 7. Experimental Results
+
+### 7.1 Experimental setup and evidence package
+
+The evidence package in `results/` was produced with synthetic accounts (`alice` and `bob`), temporary keystores, a temporary SQLite database and a real FastAPI relay server started in-process on `127.0.0.1`. The runner uses synthetic passwords, passphrases, keys, messages and canary values only; no real accounts, credentials, private keys or plaintext are committed. `results/README.md` documents the scope, expected outcomes, reproduction commands and limits of the evidence. It is reproduced from the repository root with:
+
+```bash
+source .venv/Scripts/activate && python scripts/run_attacks.py --output-dir results/attacks
+source .venv/Scripts/activate && python scripts/verify_manifest.py
+```
+
+The manifest `results/manifest.sha256` lists the four attack logs with their SHA-256 digests; on the evidence branch the verifier confirms that all four files match (`OK: 4 files match results/manifest.sha256`):
+
+| Evidence file | Scenario | SHA-256 digest in manifest |
+|---|---|---|
+| `results/attacks/a-tampering.log` | Message tampering | `83e636efa1f97b56ecb82f9198428f8e1a429cbcf3e41f6ce7c2b8b268337095` |
+| `results/attacks/b-key-substitution.log` | Server public-key substitution | `b3559a769e04d179606cc06117c2077518990ce47089ea9f0c75661556065e30` |
+| `results/attacks/c-replay.log` | Replay and ordering | `32fd23e827fe62ae8702c49cd22666033ec25f7fe698239522d5ddb2a8061ce3` |
+| `results/attacks/d-server-visibility.log` | Server visibility | `8a6005ba0af6365836764faf21afd87628c06477c724e0ff1759ebc6e762454c` |
+
+### 7.2 Scenario results
+
+| Scenario | Result | Key observations recorded in the log |
+|---|---|---|
+| a. Message tampering | PASS | Tampering with ciphertext, recipient header, counter header or signature produced `bad-signature` in all four cases; `state_unchanged=yes` and `plaintext_leaked=no` for every rejected variant; baseline delivery was accepted; the legitimate follow-up was accepted with `last_counter=1`. |
+| b. Server key substitution | PASS | Replacing Bob's published RSA key or Ed25519 key with the attacker's key produced `exit_code=1` and `tofu-mismatch` before encryption; `before_encrypting=yes`, `passphrase_prompts=0`, `encrypt_calls=0`, `server_frames=0`, `counter_changed=no`; Bob's original published keys were restored after the test. |
+| c. Replay and ordering | PASS | Exact replay: `replay` with `duplicate_message_id`; lower counter: `replay` with `counter_not_increasing`; stale timestamp: `stale` with `timestamp_too_old`; post-restart redelivery: `replay` with `duplicate_message_id`. Rejected cases left state unchanged and plaintext absent. A counter gap was accepted with `last_counter=2`. |
+| d. Server visibility | PASS | Bob decrypted the canary message (`recipient-decrypted-message: yes`) while server activity was observed (`server-activity-observed: yes`). Scanning 3 database files, 10 server logs and 3 raw frames found no canary or plaintext (`no-leak`). |
+
+The tampering test covers both cryptographic layers: modifying `ciphertext` exercises the GCM tag, while modifying the recipient header, counter header or signature exercises the signed canonical envelope and AAD binding. Its follow-up delivery is important because it shows that rejected messages did not advance the recipient's replay state. The key-substitution test confirms the fail-closed ordering: TOFU verification aborts the send before the keystore is unlocked, a counter is allocated, ciphertext is produced or any server frame is sent. The replay test shows that duplicate identifiers, non-increasing counters and stale timestamps are rejected before state mutation, that a lost message gap remains usable, and that persistence survives an inbox restart. The visibility test supports the relay's opacity claim for the scanned artifacts, while simultaneously confirming that the server observes delivery activity and metadata.
+
+### 7.3 Interpretation and limits of the experiments
+
+All four scenarios satisfy their expected outcomes (4/4 PASS), and the manifest verifies that the recorded logs have not changed. These results demonstrate that the tested rejection paths work as specified in the synthetic harness; they are not a proof of security. The harness runs client and server in one process on loopback, with no TLS, no Docker network namespace and no Wireshark capture, so it cannot establish behavior under a real network attacker, packet loss, host compromise or multi-node deployment. No latency, throughput or resource-consumption measurements were collected. The visibility scan checks the specified database files, logs and captured frames; it does not inspect process memory or the client's decrypted state, where plaintext must exist. Finally, account lockout is evaluated through unit tests and CI on PR #68 rather than through an attack log, and the CLI fingerprint command is not yet integrated on the evidence branch.
+
+---
+
+## 8. Discussion and Limitations
+
+### 8.1 What the results establish
+
+Within its declared scope, the prototype implements a coherent end-to-end protection pipeline using standard primitives. The relay can deliver envelopes without receiving private keys or plaintext; recipients verify identity, signature, AEAD authentication, replay freshness and ordering before displaying a message; rejected tampered or substituted-key messages leave replay state untouched; and private keys are encrypted at rest. The attack evidence, test suite and CI results provide reproducibility and partial validation of these properties. The results also show the boundaries of the claim: the system protects message contents and integrity in the modeled flows, but not availability, metadata, forward secrecy or endpoints at runtime.
+
+### 8.2 Limitations and residual risks
+
+1. **No TLS.** The server currently listens on plain HTTP/WebSocket and the client uses `http://`/`ws://` for local runs; server and client TLS configuration is not implemented. On an untrusted network, passwords, session tokens, public keys, envelope headers and metadata are exposed, and an active attacker could intercept or tamper with traffic. E2EE still protects message contents from the relay, but TLS must be added before non-loopback deployment; local use is restricted to loopback or a trusted network.
+
+2. **No offline message queue.** A recipient must have an open WebSocket connection. Otherwise the relay returns `recipient_offline`; the `message_queue` table exists only as schema and no store-and-forward or retry delivery is implemented.
+
+3. **No session revocation endpoint.** There is no logout or token-revocation API. Sessions expire after the configured TTL (default 3600 seconds), and a `revoked_at` value is honoured if present in the database, but no endpoint sets it; a stolen token remains usable until expiry or manual database modification.
+
+4. **Metadata remains visible to the server.** The relay sees usernames, who communicates with whom, timing, message frequency and approximate envelope size; `server-activity-observed: yes` in the visibility log confirms this. There is no padding, cover traffic, sealed sender or other metadata-hiding mechanism.
+
+5. **No forward secrecy.** Every message uses a fresh AES-256-GCM key, but the key is wrapped with the recipient's long-term RSA-3072 public key. If that static private key is compromised later, previously recorded envelopes can be decrypted. There is no ephemeral X25519 exchange, ratchet or post-compromise security.
+
+6. **Compromised endpoints are out of scope.** Malware, administrator access, a debugger or a compromised host can read plaintext, decrypted private keys, passphrases and session tokens from memory or the display. Python provides no secure memory wiping or remote attestation. In addition, the local `sessions.json` file is not encrypted by the keystore control, and a weak keystore passphrase remains offline-guessable.
+
+7. **No Docker-isolated lab and no packet capture.** The attack evidence is generated by an in-process loopback runner with an ASGI/WebSocket capture wrapper, not a containerized `internal: true` network, separate hosts, traffic shaping or a Wireshark `.pcap`. Real-network attacker behavior, TLS-off traffic capture and network isolation are not tested.
+
+8. **Ed25519 public-key/private-seed ambiguity.** Validation accepts any 32 raw bytes as an Ed25519 public key. A 32-byte private seed has the same length and would also be accepted by the server's parser, so the server cannot detect a client that mistakenly publishes its private seed; seed secrecy depends on correct client-side handling.
+
+9. **Validation errors can reflect input.** FastAPI/Pydantic default HTTP 422 responses include the submitted `input`. Because the application does not override this handler in the documented code, a malformed registration payload or oversized login payload can echo the submitted password back in the response body. This requires an explicit exception handler or custom validation handling before deployment.
+
+10. **No request-rate limiting, and lockout is not merged.** Argon2id hashing and dummy verification are implemented on `develop`, but there is no general rate limiter. Login lockout after repeated failures is implemented and tested on PR #68 (defaults: 5 failures and a 15-minute lock) but is not merged into `develop` at the documented snapshot; CI green on that branch does not make it part of the integrated baseline.
+
+11. **TOFU first-contact gap and CLI integration gap.** TOFU detects a changed key only after a first pin; an attacker who controls the first contact can establish the pin unless the fingerprint is verified out of band. The fingerprint/TOFU API and tests are present, and fingerprint CLI support exists on PR #63, but on the PR #66 evidence branch the CLI `fingerprint` command is still a stub, so an ordinary CLI user cannot yet display, verify or reset a pin there without merging that work.
+
+12. **Branch fragmentation.** Several important features live in open pull requests rather than on `develop`: client send/inbox integration and attack evidence (PR #66, built on PR #64), fingerprint CLI (PR #63), protocol and AI-usage documentation (PR #65), the refined threat model (PR #67), and login lockout (PR #68). CI passes individually on those PRs, but no single branch at this snapshot integrates all of them; an integration run and a consistent specification update are still needed.
+
+13. **Other scope boundaries.** The protocol is two-party only; it has no group key management, multi-device synchronization or device linking. There is no formal verification, independent security audit or systematic side-channel analysis, and no performance benchmark against other messaging protocols. The evidence uses synthetic data and does not prove safety under all adversarial conditions.
+
+---
+
+## 9. Conclusion
+
+The project designed and implemented a two-party end-to-end encrypted messaging prototype with an explicit threat model, a specified 13-field canonical envelope, hybrid AES-256-GCM/RSA-OAEP encryption, Ed25519 authentication, encrypted local key storage, SHA-256 fingerprinting with TOFU pinning, recipient-side replay protection and an opaque WebSocket relay. The repository documents the protocol and threat model, provides a pytest suite and reproducible attack scripts, and records sanitized evidence with a verified SHA-256 manifest. Within the synthetic in-process harness, all four attack scenarios produced their expected outcomes, and the tested rejection paths protected plaintext and replay state as designed.
+
+The evaluation also makes the limits of the prototype clear. The system currently has no TLS, offline delivery, session-revocation endpoint, forward secrecy, metadata protection, rate limiting on the integrated baseline, Docker-isolated lab or packet capture, and several features remain on unmerged branches. In its present form it is an educational prototype and evidence-driven design study, not a production messaging system.
+
+Future work should integrate the reviewed branches, add TLS and a revocation flow, implement an offline queue and ephemeral X25519/ratchet for forward secrecy, add rate limiting and synchronize the specifications, override validation error handling to prevent input reflection, and evaluate the system in a container-isolated multi-node lab with packet capture and performance measurements. A formal security review and external audit would be appropriate before claiming deployment readiness.
+
+---
+
+## 10. References
+
+[1] Unger, N., Dechand, S., Bonneau, J., Fahl, S., Perl, H., Goldberg, I., & Smith, M. (2015). SoK: Secure Messaging. *2015 IEEE Symposium on Security and Privacy*, 232–249. https://doi.org/10.1109/SP.2015.22
+
+[2] Cohn-Gordon, K., Cremers, C., Dowling, B., Garratt, L., & Stebila, D. (2017). A Formal Security Analysis of the Signal Messaging Protocol. *2017 IEEE European Symposium on Security and Privacy (EuroS&P)*, 451–466. https://doi.org/10.1109/EuroSP.2017.27
+
+[3] Perrin, T., & Marlinspike, M. (2016). *The Double Ratchet Algorithm*. Signal Specification. https://signal.org/docs/specifications/doubleratchet/
+
+[4] Rescorla, E. (2018). *The Transport Layer Security (TLS) Protocol Version 1.3*. RFC 8446. https://doi.org/10.17487/RFC8446
+
+[5] Ylonen, T., & Lonvick, C. (2006). *The Secure Shell (SSH) Protocol Architecture*. RFC 4251. https://doi.org/10.17487/RFC4251
+
+[6] Ylonen, T., & Lonvick, C. (2006). *The Secure Shell (SSH) Transport Layer Protocol*. RFC 4253. https://doi.org/10.17487/RFC4253
+
+[7] Wendlandt, D., Andersen, D. G., & Perrig, A. (2008). Perspectives: Improving SSH-style Host Authentication with Multi-Path Probing. *Proceedings of the 2008 USENIX Annual Technical Conference (ATC)*.
+
+[8] Dworkin, M. (2007). *Recommendation for Block Cipher Modes of Operation: Galois/Counter Mode (GCM) and GMAC*. NIST Special Publication 800-38D. https://doi.org/10.6028/NIST.SP.800-38D
+
+[9] Moriarty, K., Kaliski, B., Jonsson, J., & Rusch, A. (2016). *PKCS #1: RSA Cryptography Specifications Version 2.2*. RFC 8017. https://doi.org/10.17487/RFC8017
+
+[10] Josefsson, S., & Liusvaara, I. (2017). *Edwards-Curve Digital Signature Algorithm (EdDSA)*. RFC 8032. https://doi.org/10.17487/RFC8032
+
+[11] Biryukov, A., Dinu, D., Khovratovich, D., & Josefsson, S. (2021). *Argon2 Memory-Hard Function for Password Hashing and Proof-of-Work Applications*. RFC 9106. https://doi.org/10.17487/RFC9106
+
+---
+
+## 11. Declaration of AI Usage
+
+AI assistants were used during planning, implementation, testing and documentation, as recorded in [`docs/ai-usage.md`](ai-usage.md). Claude was used for planning, issue breakdown, explanations of security and protocol concepts, and review suggestions. opencode with an AI model was used for code and documentation generation affecting client and server modules, tests, pull request descriptions and documentation. AI-generated output was used for the project plan and scaffolding, implementation, tests, pull request descriptions and documentation.
+
+Every team member reviewed AI-assisted output before integration and can explain and defend the committed work. No AI-generated secrets, credentials, passwords or private keys were committed. Changes were checked with `pytest`, `ruff check .`, `ruff format --check .`, GitHub Actions CI, and review by the other team member.
+
+## Team contributions
+
+The team roles follow [`README.md`](../README.md): **Salwa Naciri — Cryptography & Client** was responsible for the threat model and cryptographic design decisions, the message envelope and canonicalization, the encrypted client keystore, hybrid encryption and Ed25519 signing, the client CLI/API flows, fingerprint and TOFU verification, client error handling, the tampering and key-substitution attack evidence and packaging, and the report and presentation. **Chaimaa Fadil — Server & Integration** was responsible for project and CI infrastructure, the protocol specification and sequence diagrams, the authentication server and session handling, recipient-side verification and replay protection, the WebSocket relay and data model, the attack runner and evidence infrastructure, the security analysis and reproducibility documentation, and delivery checks. Both members reviewed each other's pull requests, declared AI assistance in `docs/ai-usage.md`, and can explain the whole project; optional extensions such as X25519 forward secrecy, a Signal/Double Ratchet comparison and performance benchmarks were not implemented within the project period.
