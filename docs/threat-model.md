@@ -66,8 +66,22 @@ see once TLS terminates at the server.
 
 ## 5. Assumptions
 
-TODO: state assumptions on vetted libraries, CSPRNG, uncompromised endpoints,
-out-of-band fingerprint verification and TLS.
+- The vetted libraries `cryptography` and `argon2-cffi` are correct and are used
+  only through their documented primitives.
+- The operating system provides a secure random number generator, used for
+  salts, session tokens, message keys and nonces.
+- Client endpoints and the server host are not compromised at runtime; the
+  device-theft threat concerns only the encrypted keystore at rest.
+- Users verify a peer's fingerprint out of band before relying on TOFU-pinned
+  keys, and verify a changed fingerprint out of band before resetting or
+  repinning a stored key set.
+- Sender and recipient clocks are approximately synchronized: envelopes whose
+  timestamp is more than 5 minutes older or newer than the recipient's clock
+  are rejected.
+- The current prototype assumes the relay is reached only over loopback or a
+  trusted local network, because the server listens on plain HTTP/WebSocket and
+  TLS is not implemented. This is a deployment assumption, not protection
+  against a network attacker.
 
 ## 6. Out-of-scope threats and limitations
 
