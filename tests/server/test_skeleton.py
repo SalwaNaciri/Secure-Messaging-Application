@@ -73,9 +73,19 @@ def test_server_starts_and_reports_health(tmp_path):
     assert response.json()["schema_version"] == SCHEMA_VERSION
 
 
+def test_settings_lockout_defaults():
+    settings = Settings()
+    assert settings.login_max_failures == 5
+    assert settings.login_lockout_seconds == 15 * 60
+
+
 def test_settings_from_env(monkeypatch):
     monkeypatch.setenv("SECURECHAT_DB_PATH", "/tmp/x.db")
     monkeypatch.setenv("SECURECHAT_SESSION_TTL_SECONDS", "120")
+    monkeypatch.setenv("SECURECHAT_LOGIN_MAX_FAILURES", "7")
+    monkeypatch.setenv("SECURECHAT_LOGIN_LOCKOUT_SECONDS", "60")
     settings = Settings.from_env()
     assert settings.db_path == "/tmp/x.db"
     assert settings.session_ttl_seconds == 120
+    assert settings.login_max_failures == 7
+    assert settings.login_lockout_seconds == 60

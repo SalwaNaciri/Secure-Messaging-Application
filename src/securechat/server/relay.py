@@ -25,7 +25,6 @@ signature, because the server itself is not trusted.
 
 import asyncio
 import json
-import time
 import uuid
 from collections import defaultdict
 
@@ -82,7 +81,11 @@ async def _authenticate(websocket: WebSocket) -> tuple[User, str] | None:
     except (TimeoutError, json.JSONDecodeError):
         frame = None
     token = frame.get("token") if isinstance(frame, dict) and frame.get("type") == "auth" else None
-    user = user_for_token(websocket.app.state.db, token if isinstance(token, str) else None)
+    user = user_for_token(
+        websocket.app.state.db,
+        token if isinstance(token, str) else None,
+        now=int(websocket.app.state.settings.clock()),
+    )
     return (user, token) if user else None
 
 
@@ -130,7 +133,8 @@ async def relay(websocket: WebSocket) -> None:
         while True:
             raw = await websocket.receive_text()
             # The session can expire or be revoked while the socket is open.
-            if user_for_token(db, token) is None:
+            server_now = int(app.state.settings.clock())
+            if user_for_token(db, token, now=server_now) is None:
                 await websocket.send_json(_error("unauthorized"))
                 await websocket.close(code=CLOSE_UNAUTHORIZED)
                 return
@@ -156,7 +160,7 @@ async def relay(websocket: WebSocket) -> None:
                     "type": "message",
                     "server_id": server_id,
                     "from": user.username,
-                    "received_at": int(time.time()),
+                    "received_at": server_now,
                     "envelope": frame["envelope"],
                 },
             )
