@@ -10,9 +10,9 @@ messages.
 
 ## 1. Transport and conventions
 
-- Default origin: `https://127.0.0.1:8443`; REST base path `/api/v1`.
-- WebSocket endpoint: `wss://127.0.0.1:8443/ws`.
-- TLS is required; the TLS-off profile is only for isolated lab capture evidence.
+- Default origin: `http://127.0.0.1:8443`; REST base path `/api/v1`.
+- WebSocket endpoint: `ws://127.0.0.1:8443/ws`.
+- TLS is not implemented in the current prototype; use plain HTTP/WS only on loopback or a trusted local network.
 - JSON request/response bodies use UTF-8 and `Content-Type: application/json`.
 - Maximum request body: `1 MiB` (`413 payload_too_large` above that).
 - Public keys are unpadded base64url of DER SubjectPublicKeyInfo (SPKI):

@@ -1,9 +1,10 @@
 """Command-line interface for the secure messaging client.
 
-Identity/keystore setup and local fingerprint/TOFU flows are implemented;
-messaging, auth, and receive flows remain stubs wired to later issues.
-Passphrases are prompted interactively (never accepted as command-line
-arguments) and sensitive key material or plaintext is never logged.
+Identity/keystore setup, server authentication, key publication, message
+sending, live verified inbox display, and local fingerprint/TOFU flows are
+implemented. Passphrases and server passwords are prompted interactively
+(never accepted as command-line arguments) and sensitive key material,
+passwords, plaintext, or session tokens are never logged.
 """
 
 from __future__ import annotations
@@ -17,8 +18,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urlparse
 
+from securechat.client import ApiClient, ClientError, validate_register_username
+from securechat.counters import CounterError, CounterStore, default_counter_path
 from securechat.fingerprints import FingerprintError, PeerPublicKeys
+from securechat.inbox import InboxProcessor, InboxRejection, InboxStateError
+from securechat.key_exchange import KeyExchangeError, server_key_payload
 from securechat.keystore import (
+    Keystore,
     KeystoreError,
     default_keystore_path,
     generate_keystore,
@@ -26,6 +32,9 @@ from securechat.keystore import (
     save_keystore,
     unlock_keystore,
 )
+from securechat.replay import ReplayGuard, ReplayStateError, default_replay_path
+from securechat.sending import OutboundMessageError, build_signed_envelope
+from securechat.session import Session, SessionError, SessionStore, default_session_path
 from securechat.tofu import TofuError, TofuMismatchError, TofuStore, default_tofu_path
 
 EXIT_OK = 0
@@ -33,17 +42,12 @@ EXIT_ERROR = 1
 EXIT_USAGE = 2
 EXIT_NOT_IMPLEMENTED = 3
 
-DEFAULT_SERVER_URL = "https://127.0.0.1:8443"
+DEFAULT_SERVER_URL = "http://127.0.0.1:8443"
 MAX_PUBLIC_KEYS_FILE_BYTES = 1024 * 1024
 
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
-_STUB_ISSUES: dict[str, str] = {
-    "register": "#13",
-    "login": "#13",
-    "send": "#9, #10, #13, #15",
-    "inbox": "#13, #15, #16",
-}
+_STUB_ISSUES: dict[str, str] = {}
 
 
 def _username_type(value: str) -> str:
@@ -120,7 +124,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_parser = subparsers.add_parser(
         "register",
         parents=[common],
-        help="register an account and publish public keys (wires into #13)",
+        help="register an account, publish public keys, and log in",
     )
     register_parser.add_argument("--username", required=True, type=_username_type)
     register_parser.add_argument(
@@ -133,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
     login_parser = subparsers.add_parser(
         "login",
         parents=[common],
-        help="authenticate against the server (wires into #13)",
+        help="authenticate against the server",
     )
     login_parser.add_argument("--username", required=True, type=_username_type)
     login_parser.add_argument(
@@ -146,7 +150,7 @@ def build_parser() -> argparse.ArgumentParser:
     send_parser = subparsers.add_parser(
         "send",
         parents=[common],
-        help="encrypt, sign, and send a message (wires into #9, #10, #13, #15)",
+        help="encrypt, sign, and send a message to a pinned contact",
     )
     send_parser.add_argument("recipient", type=_username_type)
     send_parser.add_argument("message", type=_non_empty_text)
@@ -160,13 +164,18 @@ def build_parser() -> argparse.ArgumentParser:
     inbox_parser = subparsers.add_parser(
         "inbox",
         parents=[common],
-        help="verify, decrypt, and display inbox messages (wires into #13, #15, #16)",
+        help="verify, decrypt, and display incoming messages",
     )
     inbox_parser.add_argument(
         "--server",
         type=_server_url_type,
         default=DEFAULT_SERVER_URL,
         metavar="URL",
+    )
+    inbox_parser.add_argument(
+        "--once",
+        action="store_true",
+        help="process one incoming message frame and exit",
     )
 
     fingerprint_parser = subparsers.add_parser(
@@ -241,6 +250,302 @@ def _cmd_identity(args: argparse.Namespace) -> int:
     print(f"schema_version: {keystore.schema_version}")
     print(f"rsa_key_id: {keystore.rsa.key_id}")
     print(f"ed25519_key_id: {keystore.ed25519.key_id}")
+    return EXIT_OK
+
+
+def _load_local_identity(path: Path, username: str) -> Keystore | None:
+    try:
+        keystore = load_keystore(path)
+    except (KeystoreError, OSError) as exc:
+        print(f"error: could not load keystore: {exc}", file=sys.stderr)
+        return None
+    if keystore.identity.username != username:
+        print(
+            f"error: keystore username is '{keystore.identity.username}', not '{username}'",
+            file=sys.stderr,
+        )
+        return None
+    return keystore
+
+
+def _prompt_password(prompt: str) -> str | None:
+    try:
+        return getpass.getpass(prompt)
+    except (EOFError, KeyboardInterrupt):
+        print("error: password prompt cancelled", file=sys.stderr)
+        return None
+
+
+def _persist_session(session: Session) -> bool:
+    path = default_session_path()
+    try:
+        store = SessionStore.load(path)
+        store.put(session)
+        store.save(path)
+    except (SessionError, OSError) as exc:
+        print(f"error: could not save session: {exc}", file=sys.stderr)
+        return False
+    return True
+
+
+def _cmd_register(args: argparse.Namespace) -> int:
+    keystore = _load_local_identity(args.keystore, args.username)
+    if keystore is None:
+        return EXIT_ERROR
+    try:
+        validate_register_username(args.username)
+    except ClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        key_payload = server_key_payload(keystore)
+    except KeyExchangeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    password = _prompt_password("Server password: ")
+    if password is None:
+        return EXIT_ERROR
+    confirmation = _prompt_password("Confirm server password: ")
+    if confirmation is None:
+        return EXIT_ERROR
+    if not password:
+        print("error: server password must not be empty", file=sys.stderr)
+        return EXIT_ERROR
+    if password != confirmation:
+        print("error: server passwords do not match", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        client = ApiClient(args.server)
+    except ClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        client.register(args.username, password)
+    except ClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        session = client.login(args.username, password)
+        confirmed_username = client.me(session.token)
+    except ClientError as exc:
+        print(f"error: account registered, but login failed: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    if confirmed_username != args.username:
+        print("error: server returned a different username", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        published_username = client.publish_keys(session.token, **key_payload)
+    except ClientError as exc:
+        print(
+            f"error: account registered, but key publication failed: {exc}",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+    if published_username != args.username:
+        print("error: server returned a different username", file=sys.stderr)
+        return EXIT_ERROR
+    if not _persist_session(session):
+        return EXIT_ERROR
+    print(f"registered: {args.username}")
+    print(f"keys published: {args.username}")
+    print(f"logged in: {args.username}")
+    return EXIT_OK
+
+
+def _cmd_login(args: argparse.Namespace) -> int:
+    if _load_local_identity(args.keystore, args.username) is None:
+        return EXIT_ERROR
+    password = _prompt_password("Server password: ")
+    if password is None:
+        return EXIT_ERROR
+    if not password:
+        print("error: server password must not be empty", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        client = ApiClient(args.server)
+        session = client.login(args.username, password)
+        confirmed_username = client.me(session.token)
+    except ClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    if confirmed_username != args.username:
+        print("error: server returned a different username", file=sys.stderr)
+        return EXIT_ERROR
+    if not _persist_session(session):
+        return EXIT_ERROR
+    print(f"logged in: {args.username}")
+    return EXIT_OK
+
+
+def _cmd_send(args: argparse.Namespace) -> int:
+    try:
+        keystore = load_keystore(args.keystore)
+    except (KeystoreError, OSError) as exc:
+        print(f"error: could not load keystore: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    sender = keystore.identity.username
+    try:
+        session_store = SessionStore.load(default_session_path())
+    except (SessionError, OSError) as exc:
+        print(f"error: could not load session store: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    session = session_store.get_valid(args.server, sender)
+    if session is None:
+        print(
+            f"error: not logged in as {sender}; run "
+            f"'securechat login --username {sender} --server {args.server}' first",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+    try:
+        tofu = TofuStore.load(default_tofu_path())
+    except (TofuError, OSError) as exc:
+        print(f"error: could not load TOFU store: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        pinned = tofu.get(args.recipient)
+    except TofuError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    if pinned is None:
+        print(
+            f"error: contact '{args.recipient}' is not pinned; run "
+            f"'securechat fingerprint {args.recipient}' first",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+    try:
+        client = ApiClient(args.server)
+        peer_keys = client.lookup_keys(args.recipient)
+    except ClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        tofu.check(peer_keys)
+    except TofuError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    passphrase = _prompt_password("Keystore passphrase: ")
+    if passphrase is None:
+        return EXIT_ERROR
+    if not passphrase:
+        print("error: keystore passphrase must not be empty", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        unlocked = unlock_keystore(keystore, passphrase)
+    except (KeystoreError, OSError) as exc:
+        print(f"error: could not unlock keystore: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    counter_path = default_counter_path()
+    try:
+        counters = CounterStore.load(counter_path)
+        counter = counters.next(args.server, sender, args.recipient)
+        counters.save(counter_path)
+    except (CounterError, OSError) as exc:
+        print(f"error: could not allocate message counter: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        envelope = build_signed_envelope(
+            keystore=keystore,
+            unlocked=unlocked,
+            peer_keys=peer_keys,
+            plaintext=args.message,
+            counter=counter,
+        )
+    except OutboundMessageError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        client.send_envelope(session.token, args.recipient, envelope)
+    except ClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    print(f"message_id: {envelope.message_id}")
+    print("status: delivered")
+    return EXIT_OK
+
+
+def _cmd_inbox(args: argparse.Namespace) -> int:
+    try:
+        keystore = load_keystore(args.keystore)
+    except (KeystoreError, OSError) as exc:
+        print(f"error: could not load keystore: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    username = keystore.identity.username
+    try:
+        session_store = SessionStore.load(default_session_path())
+    except (SessionError, OSError) as exc:
+        print(f"error: could not load session store: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    session = session_store.get_valid(args.server, username)
+    if session is None:
+        print(
+            f"error: not logged in as {username}; run "
+            f"'securechat login --username {username} --server {args.server}' first",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+    try:
+        tofu = TofuStore.load(default_tofu_path())
+    except (TofuError, OSError) as exc:
+        print(f"error: could not load TOFU store: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        replay = ReplayGuard(state_path=default_replay_path())
+    except (ReplayStateError, OSError) as exc:
+        print(f"error: could not load replay state: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    passphrase = _prompt_password("Keystore passphrase: ")
+    if passphrase is None:
+        return EXIT_ERROR
+    if not passphrase:
+        print("error: keystore passphrase must not be empty", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        unlocked = unlock_keystore(keystore, passphrase)
+    except (KeystoreError, OSError) as exc:
+        print(f"error: could not unlock keystore: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        client = ApiClient(args.server)
+    except ClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    processor = InboxProcessor(
+        keystore=keystore,
+        unlocked=unlocked,
+        tofu=tofu,
+        replay=replay,
+        lookup_keys=client.lookup_keys,
+    )
+    stream = None
+    try:
+        stream = client.receive_envelopes(
+            session.token,
+            expected_username=username,
+        )
+        for raw_envelope in stream:
+            try:
+                message = processor.process(raw_envelope)
+            except InboxRejection as exc:
+                print(f"rejected message: {exc.reason}", file=sys.stderr)
+            except InboxStateError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return EXIT_ERROR
+            else:
+                print(f"{message.sender}: {message.plaintext}", flush=True)
+            if args.once:
+                break
+    except ClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except KeyboardInterrupt:
+        return EXIT_OK
+    finally:
+        if stream is not None:
+            close = getattr(stream, "close", None)
+            if close is not None:
+                close()
     return EXIT_OK
 
 
@@ -410,6 +715,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_init(args)
     if args.command == "identity":
         return _cmd_identity(args)
+    if args.command == "register":
+        return _cmd_register(args)
+    if args.command == "login":
+        return _cmd_login(args)
+    if args.command == "send":
+        return _cmd_send(args)
+    if args.command == "inbox":
+        return _cmd_inbox(args)
     if args.command == "fingerprint":
         return _cmd_fingerprint(args)
     issue = _STUB_ISSUES[args.command]

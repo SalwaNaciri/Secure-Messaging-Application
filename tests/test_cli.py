@@ -9,7 +9,6 @@ import pytest
 from securechat.cli import (
     DEFAULT_SERVER_URL,
     EXIT_ERROR,
-    EXIT_NOT_IMPLEMENTED,
     EXIT_OK,
     EXIT_USAGE,
     main,
@@ -43,6 +42,10 @@ def test_parse_register_and_login(command: str) -> None:
     assert args.command == command
     assert args.username == "alice"
     assert args.server == "https://example.test:8443"
+
+
+def test_default_server_url_uses_plain_http() -> None:
+    assert DEFAULT_SERVER_URL == "http://127.0.0.1:8443"
 
 
 def test_parse_send_and_inbox() -> None:
@@ -202,10 +205,21 @@ def test_identity_missing_keystore_fails_safely(
     assert "could not load keystore" in capsys.readouterr().err
 
 
-def test_stub_never_logs_message_text(capsys: pytest.CaptureFixture[str]) -> None:
+def test_send_error_never_logs_message_text(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     secret_plaintext = "canary plaintext that must not be logged"
-    code = main(["send", "bob", secret_plaintext])
+    code = main(
+        [
+            "send",
+            "bob",
+            secret_plaintext,
+            "--keystore",
+            str(tmp_path / "missing.json"),
+        ]
+    )
     err = capsys.readouterr().err
-    assert code == EXIT_NOT_IMPLEMENTED
+    assert code == EXIT_ERROR
     assert secret_plaintext not in err
-    assert "not implemented yet" in err
+    assert "could not load keystore" in err

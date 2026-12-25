@@ -30,9 +30,12 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from securechat.keystore import DEFAULT_KEYSTORE_DIRNAME
+
 DEFAULT_WINDOW_MS = 300_000
 DEFAULT_MAX_SEEN_IDS = 10_000
 STATE_VERSION = 1
+DEFAULT_REPLAY_FILENAME = "replay.json"
 
 # Client-local rejection code from docs/API_CONTRACT.md, section 4.
 REPLAYED_MESSAGE = "replayed_message"
@@ -60,6 +63,12 @@ def _field(envelope: Any, name: str) -> Any:
 
 def _now_ms() -> int:
     return time.time_ns() // 1_000_000
+
+
+def default_replay_path(home: Path | None = None) -> Path:
+    """Return the default per-user persisted replay-state path."""
+    base = Path.home() if home is None else Path(home)
+    return base / DEFAULT_KEYSTORE_DIRNAME / DEFAULT_REPLAY_FILENAME
 
 
 class ReplayGuard:
