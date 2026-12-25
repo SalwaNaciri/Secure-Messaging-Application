@@ -1,17 +1,17 @@
 """Command-line interface for the secure messaging client.
 
 Identity/keystore setup, server authentication, key publication, message
-sending, and live verified inbox display are implemented; the fingerprint
-command remains a stub wired to a later issue. Passphrases and server passwords
-are prompted interactively (never accepted as command-line arguments) and
-sensitive key material, passwords, plaintext, or session tokens are never
-logged.
+sending, live verified inbox display, and local fingerprint/TOFU flows are
+implemented. Passphrases and server passwords are prompted interactively
+(never accepted as command-line arguments) and sensitive key material,
+passwords, plaintext, or session tokens are never logged.
 """
 
 from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import re
 import sys
 from collections.abc import Sequence
@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 
 from securechat.client import ApiClient, ClientError, validate_register_username
 from securechat.counters import CounterError, CounterStore, default_counter_path
+from securechat.fingerprints import FingerprintError, PeerPublicKeys
 from securechat.inbox import InboxProcessor, InboxRejection, InboxStateError
 from securechat.key_exchange import KeyExchangeError, server_key_payload
 from securechat.keystore import (
@@ -34,7 +35,7 @@ from securechat.keystore import (
 from securechat.replay import ReplayGuard, ReplayStateError, default_replay_path
 from securechat.sending import OutboundMessageError, build_signed_envelope
 from securechat.session import Session, SessionError, SessionStore, default_session_path
-from securechat.tofu import TofuError, TofuStore, default_tofu_path
+from securechat.tofu import TofuError, TofuMismatchError, TofuStore, default_tofu_path
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -42,12 +43,11 @@ EXIT_USAGE = 2
 EXIT_NOT_IMPLEMENTED = 3
 
 DEFAULT_SERVER_URL = "http://127.0.0.1:8443"
+MAX_PUBLIC_KEYS_FILE_BYTES = 1024 * 1024
 
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
-_STUB_ISSUES: dict[str, str] = {
-    "fingerprint": "#14",
-}
+_STUB_ISSUES: dict[str, str] = {}
 
 
 def _username_type(value: str) -> str:
@@ -62,6 +62,15 @@ def _keystore_path_type(value: str) -> Path:
     path = Path(value).expanduser()
     if path.exists() and path.is_dir():
         raise argparse.ArgumentTypeError("keystore path must be a file path, not a directory")
+    return path
+
+
+def _public_keys_path_type(value: str) -> Path:
+    if not value:
+        raise argparse.ArgumentTypeError("public-keys path must not be empty")
+    path = Path(value).expanduser()
+    if path.exists() and path.is_dir():
+        raise argparse.ArgumentTypeError("public-keys path must be a file path, not a directory")
     return path
 
 
@@ -172,9 +181,15 @@ def build_parser() -> argparse.ArgumentParser:
     fingerprint_parser = subparsers.add_parser(
         "fingerprint",
         parents=[common],
-        help="show or verify a contact fingerprint / TOFU state (wires into #14)",
+        help="show your fingerprint or verify a contact fingerprint with TOFU",
     )
     fingerprint_parser.add_argument("username", nargs="?", type=_username_type)
+    fingerprint_parser.add_argument(
+        "--public-keys",
+        type=_public_keys_path_type,
+        metavar="FILE",
+        help="contact public-keys JSON file used to compute and verify the fingerprint",
+    )
     fingerprint_parser.add_argument(
         "--reset",
         action="store_true",
@@ -534,6 +549,162 @@ def _cmd_inbox(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _format_fingerprint(fingerprint: str) -> str:
+    return " ".join(fingerprint[index : index + 4] for index in range(0, len(fingerprint), 4))
+
+
+def _load_peer_keys(path: Path) -> PeerPublicKeys:
+    data = path.read_bytes()
+    if len(data) > MAX_PUBLIC_KEYS_FILE_BYTES:
+        raise FingerprintError("public-keys file exceeds maximum size")
+    try:
+        parsed = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise FingerprintError("public-keys file is not valid UTF-8 JSON") from exc
+    if not isinstance(parsed, dict):
+        raise FingerprintError("public-keys file must contain a JSON object")
+    return PeerPublicKeys.from_dict(parsed)
+
+
+def _cmd_own_fingerprint(args: argparse.Namespace) -> int:
+    try:
+        keystore = load_keystore(args.keystore)
+    except (KeystoreError, OSError) as exc:
+        print(f"error: could not load keystore: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        passphrase = getpass.getpass("Keystore passphrase: ")
+    except (EOFError, KeyboardInterrupt):
+        print("error: passphrase prompt cancelled", file=sys.stderr)
+        return EXIT_ERROR
+    if not passphrase:
+        print("error: passphrase must not be empty", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        unlock_keystore(keystore, passphrase)
+        peer_keys = PeerPublicKeys.from_keystore(keystore)
+    except (KeystoreError, FingerprintError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    print(f"username: {keystore.identity.username}")
+    print(f"fingerprint: {_format_fingerprint(peer_keys.fingerprint())}")
+    return EXIT_OK
+
+
+def _cmd_reset_fingerprint(username: str) -> int:
+    store_path = default_tofu_path()
+    try:
+        store = TofuStore.load(store_path)
+    except (TofuError, OSError) as exc:
+        print(f"error: could not load TOFU store: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    if store.get(username) is None:
+        print(f"no TOFU pin for {username}")
+        return EXIT_OK
+    print(f"warning: resetting discards the pinned fingerprint for {username}")
+    print(f"warning: the next key presented for {username} will be treated as new")
+    try:
+        confirmed = input(f"Type 'yes' to reset the TOFU pin for {username}: ")
+    except (EOFError, KeyboardInterrupt):
+        print("error: reset confirmation cancelled", file=sys.stderr)
+        return EXIT_ERROR
+    if confirmed.strip().lower() != "yes":
+        print("error: TOFU pin not reset; confirmation declined", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        store.reset(username)
+        store.save(store_path)
+    except (TofuError, OSError) as exc:
+        print(f"error: could not reset TOFU pin: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    print(f"reset TOFU pin for {username}")
+    return EXIT_OK
+
+
+def _cmd_verify_contact(args: argparse.Namespace) -> int:
+    try:
+        peer_keys = _load_peer_keys(args.public_keys)
+    except (FingerprintError, OSError) as exc:
+        print(f"error: could not load public keys: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    if peer_keys.username != args.username:
+        print(
+            f"error: public-keys file is for '{peer_keys.username}', not '{args.username}'",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+    store_path = default_tofu_path()
+    try:
+        store = TofuStore.load(store_path)
+        result = store.check(peer_keys)
+    except TofuMismatchError as exc:
+        print(
+            "error: fingerprint changed, refusing to continue until verified",
+            file=sys.stderr,
+        )
+        print(f"contact: {exc.username}", file=sys.stderr)
+        print(
+            f"pinned fingerprint: {_format_fingerprint(exc.expected_fingerprint)}", file=sys.stderr
+        )
+        print(
+            f"presented fingerprint: {_format_fingerprint(exc.actual_fingerprint)}",
+            file=sys.stderr,
+        )
+        print(
+            f"verify out of band, then reset: securechat fingerprint {exc.username} --reset",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+    except (TofuError, OSError) as exc:
+        print(f"error: could not load TOFU store: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    formatted = _format_fingerprint(result.fingerprint)
+    if result.first_use:
+        print(f"first use for {peer_keys.username}")
+        print(f"fingerprint: {formatted}")
+        try:
+            confirmed = input("Confirm this fingerprint out-of-band and type 'yes' to pin it: ")
+        except (EOFError, KeyboardInterrupt):
+            print("error: fingerprint confirmation cancelled", file=sys.stderr)
+            return EXIT_ERROR
+        if confirmed.strip().lower() not in ("yes", "y"):
+            print("error: fingerprint not pinned; confirmation declined", file=sys.stderr)
+            return EXIT_ERROR
+        try:
+            store.save(store_path)
+        except OSError as exc:
+            print(f"error: could not save TOFU pin: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        print(f"pinned fingerprint for {peer_keys.username}")
+        return EXIT_OK
+    print(f"fingerprint: {formatted}")
+    print(f"ok: {peer_keys.username} matches the pinned fingerprint")
+    return EXIT_OK
+
+
+def _cmd_fingerprint(args: argparse.Namespace) -> int:
+    if args.username is None:
+        if args.public_keys is not None or args.reset:
+            print(
+                "error: --public-keys and --reset require a contact username",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        return _cmd_own_fingerprint(args)
+    if args.reset:
+        if args.public_keys is not None:
+            print("error: --reset cannot be combined with --public-keys", file=sys.stderr)
+            return EXIT_USAGE
+        return _cmd_reset_fingerprint(args.username)
+    if args.public_keys is None:
+        print(
+            "error: contact fingerprint requires --public-keys FILE (server lookup not wired yet)",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    return _cmd_verify_contact(args)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -552,6 +723,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_send(args)
     if args.command == "inbox":
         return _cmd_inbox(args)
+    if args.command == "fingerprint":
+        return _cmd_fingerprint(args)
     issue = _STUB_ISSUES[args.command]
     print(
         f"error: '{args.command}' is not implemented yet (wired in {issue})",
