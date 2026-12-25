@@ -1,0 +1,9 @@
+scenario: c. replay
+result: PASS
+observed_rejection_codes: replay, replay, stale, replay
+baseline: accepted
+duplicate-envelope: observed=replay expected=replay reason=replayed_message (duplicate_message_id) state_unchanged=yes plaintext_absent=yes
+lower-counter: observed=replay expected=replay reason=replayed_message (counter_not_increasing) state_unchanged=yes plaintext_absent=yes
+stale-timestamp: observed=stale expected=stale reason=replayed_message (timestamp_too_old) state_unchanged=yes plaintext_absent=yes
+counter-gap: accepted last_counter=2
+inbox-restart-redelivery: observed=replay reason=replayed_message (duplicate_message_id) state_unchanged=yes

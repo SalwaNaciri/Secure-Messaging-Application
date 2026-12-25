@@ -1,0 +1,6 @@
+scenario: b. key substitution
+result: PASS
+observed_rejection_codes: tofu-mismatch, tofu-mismatch
+rsa-key-substitution: exit_code=1 observed=tofu-mismatch before_encrypting=yes passphrase_prompts=0 encrypt_calls=0 server_frames=0 counter_changed=no
+ed25519-key-substitution: exit_code=1 observed=tofu-mismatch before_encrypting=yes passphrase_prompts=0 encrypt_calls=0 server_frames=0 counter_changed=no
+server for bob public keys restored after attack
