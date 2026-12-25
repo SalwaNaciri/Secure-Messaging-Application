@@ -6,9 +6,9 @@ See [Team and responsibilities](README.md#5-team-and-responsibilities) in the pr
 
 Both members must be able to explain and defend every committed line during the oral defense.
 
-## Daily workflow
+## Working rhythm
 
-- Commit every day. Target **1–3 small, focused commits per person per day**.
+- Commits are small, focused and frequent.
 - Each commit must be a real increment: one file group, one function, or one test. No padding.
 - Commit from your own machine with your own Git identity:
   - `git config user.name "Your Name"`
