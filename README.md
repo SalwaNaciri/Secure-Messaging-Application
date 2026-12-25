@@ -129,14 +129,17 @@ Secure-Messaging-Application/
 
 ## 8. Getting started
 
-> Installation, run and reproduction instructions will be completed as the implementation progresses.
+Requirements: Python 3.11+. The server is for local use only (plain HTTP on 127.0.0.1:8443; TLS is a documented limitation).
 
-```bash
-# TODO: install
-# TODO: start the lab (docker compose)
-# TODO: register two users and exchange a message
-# TODO: run the attack test suite
-```
+Install: git clone https://github.com/SalwaNaciri/Secure-Messaging-Application.git; cd Secure-Messaging-Application; python -m venv .venv; activate it (.venv\Scripts\activate on Windows, source .venv/bin/activate elsewhere); pip install -e ".[dev]" (if the extra is missing: pip install -e . pytest ruff httpx).
+
+Tests: python -m pytest -q ; python -m ruff check . ; python -m ruff format --check .
+
+Demo (three terminals): (1) server: python -m securechat.server. (2) Bob: python -m securechat init --keystore bob.json --username bob ; python -m securechat register --keystore bob.json --username bob. (3) Alice: same with alice. Verify keys out-of-band: python -m securechat fingerprint bob --keystore alice.json and python -m securechat fingerprint alice --keystore bob.json (compare the code by phone, then confirm). Then Bob: python -m securechat inbox --keystore bob.json (use --once for one message) and Alice: python -m securechat send --keystore alice.json bob "hello bob". If a contact's key changes, the client refuses to continue until the new fingerprint is verified (fingerprint <user> --reset).
+
+Reproduce the attack evidence: python scripts/run_attacks.py ; python scripts/verify_manifest.py (logs in results/attacks/, details in results/README.md).
+
+More documentation: docs/report.md, docs/threat-model.md, docs/protocol-spec.md, docs/adr/0001-crypto-parameters.md, docs/ai-usage.md.
 
 ## 9. Ethics, safety and academic integrity
 
