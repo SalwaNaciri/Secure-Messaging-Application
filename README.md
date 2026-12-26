@@ -135,7 +135,18 @@ Install: git clone https://github.com/SalwaNaciri/Secure-Messaging-Application.g
 
 Tests: python -m pytest -q ; python -m ruff check . ; python -m ruff format --check .
 
-Demo (three terminals): (1) server: python -m securechat.server. (2) Bob: python -m securechat init --keystore bob.json --username bob ; python -m securechat register --keystore bob.json --username bob. (3) Alice: same with alice. Verify keys out-of-band: python -m securechat fingerprint bob --keystore alice.json and python -m securechat fingerprint alice --keystore bob.json (compare the code by phone, then confirm). Then Bob: python -m securechat inbox --keystore bob.json (use --once for one message) and Alice: python -m securechat send --keystore alice.json bob "hello bob". If a contact's key changes, the client refuses to continue until the new fingerprint is verified (fingerprint <user> --reset).
+Demo (three terminals, default server URL `http://127.0.0.1:8443`):
+
+1. Terminal 1 — server: `python -m securechat.server`.
+2. Terminal 2 — Bob: `python -m securechat init --keystore bob.json --username bob` ; `python -m securechat register --keystore bob.json --username bob`.
+3. Terminal 3 — Alice: `python -m securechat init --keystore alice.json --username alice` ; `python -m securechat register --keystore alice.json --username alice`.
+4. Verify keys out-of-band before inbox and send. Both users must pin the other's fingerprint first (compare the code by phone and type `yes`):
+   - Bob: `python -m securechat fingerprint alice --keystore bob.json`
+   - Alice: `python -m securechat fingerprint bob --keystore alice.json`
+5. Terminal 2 — Bob: start `python -m securechat inbox --keystore bob.json` (use `--once` for one message).
+6. Terminal 3 — Alice: `python -m securechat send --keystore alice.json bob "hello bob"`.
+
+For a non-default server, add `--server URL` to `register`, `fingerprint`, `inbox`, and `send`. If a contact's key changes, the client refuses to continue until the new fingerprint is verified (`python -m securechat fingerprint <user> --reset`).
 
 Reproduce the attack evidence: python scripts/run_attacks.py ; python scripts/verify_manifest.py (logs in results/attacks/, details in results/README.md).
 
