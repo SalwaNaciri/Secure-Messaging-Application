@@ -52,6 +52,11 @@ results/logs/
 var/
 certs/
 
+# Synthetic lab evidence (TLS-off capture and reports)
+!results/lab/*.pcap
+!results/lab/*.log
+!results/lab/*.json
+
 # OS and editor files
 .DS_Store
 Thumbs.db

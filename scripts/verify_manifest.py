@@ -1,4 +1,4 @@
-"""Verify results/manifest.sha256 against the files in results/attacks."""
+"""Verify results/manifest.sha256 against the files in results/attacks and results/lab."""
 
 from __future__ import annotations
 
@@ -10,14 +10,26 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MANIFEST = ROOT / "results" / "manifest.sha256"
-ATTACKS_PREFIX = "results/attacks/"
+ALLOWED_PREFIXES = ("results/attacks/", "results/lab/")
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _allowed_base(root: Path, relative_path: str) -> Path | None:
+    for prefix in ALLOWED_PREFIXES:
+        if not relative_path.startswith(prefix):
+            continue
+        base = (root / prefix.rstrip("/")).resolve()
+        try:
+            (root / relative_path).resolve().relative_to(base)
+        except ValueError:
+            continue
+        return base
+    return None
 
 
 def verify_manifest(manifest_path: Path = DEFAULT_MANIFEST) -> list[str]:
     manifest_path = manifest_path.resolve()
     root = manifest_path.parent.parent
-    attacks_dir = root / "results" / "attacks"
     errors: list[str] = []
     if not manifest_path.is_file():
         return [f"manifest not found: {manifest_path}"]
@@ -36,15 +48,13 @@ def verify_manifest(manifest_path: Path = DEFAULT_MANIFEST) -> list[str]:
         if HASH_RE.fullmatch(digest) is None:
             errors.append(f"line {number}: invalid SHA-256 digest")
             continue
-        if not relative_path.startswith(ATTACKS_PREFIX):
-            errors.append(f"line {number}: path must start with {ATTACKS_PREFIX}")
+        base = _allowed_base(root, relative_path)
+        if base is None:
+            errors.append(
+                f"line {number}: path must be inside one of {', '.join(ALLOWED_PREFIXES)}"
+            )
             continue
         candidate = (root / relative_path).resolve()
-        try:
-            candidate.relative_to(attacks_dir.resolve())
-        except ValueError:
-            errors.append(f"line {number}: path escapes results/attacks")
-            continue
         if relative_path in entries:
             errors.append(f"line {number}: duplicate path {relative_path}")
             continue
@@ -56,15 +66,17 @@ def verify_manifest(manifest_path: Path = DEFAULT_MANIFEST) -> list[str]:
             errors.append(f"hash mismatch: {relative_path}")
         entries[relative_path] = digest
 
-    actual_files = (
-        {path.relative_to(root).as_posix() for path in attacks_dir.rglob("*") if path.is_file()}
-        if attacks_dir.is_dir()
-        else set()
-    )
+    actual_files: set[str] = set()
+    for prefix in ALLOWED_PREFIXES:
+        base = root / prefix.rstrip("/")
+        if base.is_dir():
+            actual_files |= {
+                path.relative_to(root).as_posix() for path in base.rglob("*") if path.is_file()
+            }
     for missing in sorted(actual_files - set(entries)):
         errors.append(f"unlisted file: {missing}")
     for extra in sorted(set(entries) - actual_files):
-        errors.append(f"listed file absent from results/attacks: {extra}")
+        errors.append(f"listed file absent from allowed results directories: {extra}")
     return errors
 
 

@@ -139,7 +139,9 @@ Demo (three terminals): (1) server: python -m securechat.server. (2) Bob: python
 
 Reproduce the attack evidence: python scripts/run_attacks.py ; python scripts/verify_manifest.py (logs in results/attacks/, details in results/README.md).
 
-More documentation: docs/report.md, docs/threat-model.md, docs/protocol-spec.md, docs/adr/0001-crypto-parameters.md, docs/ai-usage.md.
+Reproduce the isolated Docker lab and traffic-capture evidence: python scripts/run_lab.py ; python scripts/verify_manifest.py (evidence in results/lab/, details in docs/lab.md).
+
+More documentation: docs/report.md, docs/threat-model.md, docs/protocol-spec.md, docs/adr/0001-crypto-parameters.md, docs/lab.md, docs/ai-usage.md.
 
 ## 9. Ethics, safety and academic integrity
 

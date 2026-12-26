@@ -1,0 +1,7 @@
+FROM python:3.11-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tcpdump \
+    && rm -rf /var/lib/apt/lists/*
+
+CMD ["tcpdump", "-i", "any", "-s", "0", "-U", "-w", "/results/capture-manual.pcap", "tcp", "port", "8443"]
