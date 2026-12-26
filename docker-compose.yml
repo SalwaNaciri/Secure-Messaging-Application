@@ -1,0 +1,59 @@
+name: securechat-lab
+
+services:
+  server:
+    profiles: ["tls-off"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: securechat-lab:local
+    command:
+      [
+        "python",
+        "-m",
+        "securechat.server",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8443",
+      ]
+    environment:
+      SECURECHAT_DB_PATH: /var/lib/securechat/securechat.db
+      SECURECHAT_LOG_LEVEL: warning
+    volumes:
+      - securechat-db:/var/lib/securechat
+    networks:
+      - lab
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8443/health', timeout=2).read()",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  tls-on-placeholder:
+    profiles: ["tls-on"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: securechat-lab:local
+    command:
+      [
+        "python",
+        "-c",
+        "import sys; print('tls-on profile is a placeholder; TLS is not configured in this lab yet (see issues #36 and #72)', file=sys.stderr); sys.exit(1)",
+      ]
+    restart: "no"
+
+networks:
+  lab:
+    internal: true
+
+volumes:
+  securechat-db:
