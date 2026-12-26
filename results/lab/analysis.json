@@ -1,0 +1,82 @@
+{
+  "canary_found": false,
+  "failures": [],
+  "packets_server_client": 206,
+  "packets_total": 206,
+  "pcap": "results\\lab\\capture-tls-off.pcap",
+  "positive_control": {
+    "ciphertext_field_present": true,
+    "http_login_present": true,
+    "http_register_present": true,
+    "password_visible": true,
+    "session_token_visible": true,
+    "usernames_present": true,
+    "websocket_upgrade_present": true
+  },
+  "result": "PASS",
+  "summary": "TLS is off: the message payload is ciphertext and the canary is not visible, but the synthetic password, session tokens and metadata are visible in clear. This is expected for the synthetic lab and is why TLS is required (issues #36, #12, #72).",
+  "tls": "off",
+  "visible_metadata": {
+    "endpoints": [
+      "127.0.0.1:54136",
+      "127.0.0.1:60984",
+      "127.0.0.1:8443",
+      "172.18.0.2:8443",
+      "172.18.0.3:55830",
+      "172.18.0.3:55836",
+      "172.18.0.3:55842",
+      "172.18.0.3:55852",
+      "172.18.0.3:55854",
+      "172.18.0.3:55858",
+      "172.18.0.3:55872",
+      "172.18.0.3:55874",
+      "172.18.0.3:55886",
+      "172.18.0.3:55892",
+      "172.18.0.3:55904",
+      "172.18.0.3:55920",
+      "172.18.0.3:55936"
+    ],
+    "http_requests": [
+      "GET /health",
+      "GET /health",
+      "POST /register",
+      "POST /login",
+      "GET /me",
+      "PUT /keys",
+      "GET /health",
+      "POST /register",
+      "POST /login",
+      "GET /me",
+      "PUT /keys",
+      "GET /ws",
+      "GET /ws",
+      "GET /ws",
+      "GET /keys/alice"
+    ],
+    "note": "TLS is off: the application-layer payload is ciphertext and the canary is not visible, but metadata (usernames, endpoints) is visible, as are HTTP request lines and WebSocket upgrades; the synthetic password and session tokens are visible in clear (see visible_secrets). TLS is required to protect credentials, tokens and metadata (issues #36, #12, #72).",
+    "usernames": [
+      "alice",
+      "bob"
+    ],
+    "websocket_upgrades": 3
+  },
+  "visible_secrets": {
+    "bearer_headers": 4,
+    "classification": "synthetic",
+    "note": "Synthetic lab password and session tokens are visible in clear because TLS is off. This is expected for the synthetic lab and reported explicitly rather than hidden; TLS is required to protect them on real networks (issues #36, #12, #72).",
+    "password_fields": {
+      "occurrences": 4,
+      "unique_values": [
+        "synthetic-server-password-123"
+      ]
+    },
+    "session_tokens": {
+      "occurrences": 5,
+      "unique_values": [
+        "gxGkr9AxIkPgK6EJjT_bRH4PdfeEWypijcLRdb_LstQ",
+        "sXg8OVsgTSn-vyTR6c-H69MrTAJhjOUlULliI4CGCds"
+      ]
+    },
+    "websocket_auth_frames": 3
+  }
+}

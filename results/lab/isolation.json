@@ -1,0 +1,19 @@
+{
+  "all_blocked": true,
+  "checks": [
+    {
+      "blocked": true,
+      "detail": "OSError: [Errno 101] Network is unreachable",
+      "kind": "tcp",
+      "name": "tcp_1.1.1.1:443",
+      "target": "1.1.1.1:443"
+    },
+    {
+      "blocked": true,
+      "detail": "gaierror: [Errno -3] Temporary failure in name resolution",
+      "kind": "dns",
+      "name": "dns_example.com:443",
+      "target": "example.com:443"
+    }
+  ]
+}

@@ -1,10 +1,12 @@
-"""Analyze a lab pcap for traffic counts, TLS state, metadata and canary leaks.
+"""Analyze a lab pcap for traffic counts, TLS state, visible metadata/secrets and canary leaks.
 
-The lab runs with TLS off. The application-layer payload is expected to be
-ciphertext, but metadata such as endpoints and usernames is visible on the
-wire. This script reports that honestly and fails on empty captures, captures
-without server/client traffic, clear-text canary leaks, or missing positive
-control evidence.
+The lab runs with TLS off. The message payload is expected to be ciphertext and
+the canary must not be visible, but endpoints, usernames, HTTP request lines,
+WebSocket upgrades and the synthetic lab password and session tokens are
+visible in clear on the wire. This script reports all of that honestly instead
+of hiding the synthetic credentials, and fails on empty captures, captures
+without the full server/client flow, clear-text canary leaks, or missing
+positive control evidence.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import re
 import socket
 import struct
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,9 +32,27 @@ PCAP_MAGICS = {
 USERNAME_RE = re.compile(rb'"(?:username|sender_id|recipient_id)"\s*:\s*"([A-Za-z0-9_.-]{1,64})"')
 KEY_PATH_RE = re.compile(rb"/keys/([A-Za-z0-9_.-]{1,64})")
 CIPHERTEXT_RE = re.compile(rb'"ciphertext"\s*:\s*"[A-Za-z0-9_-]+={0,2}"')
+PASSWORD_RE = re.compile(rb'"password"\s*:\s*"([^"]*)"')
+TOKEN_RE = re.compile(rb'"token"\s*:\s*"([^"]*)"')
+BEARER_RE = re.compile(rb"Authorization\s*:\s*Bearer\s+([A-Za-z0-9._~+/=-]+)", re.IGNORECASE)
+HTTP_REQUEST_RE = re.compile(rb"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+(/\S*)\s+HTTP/1\.[01]")
+WS_UPGRADE_RE = re.compile(rb"upgrade\s*:\s*websocket", re.IGNORECASE)
 TLS_NOTE = (
-    "TLS is off: the application-layer payload is ciphertext, but metadata "
-    "(usernames, endpoints) is visible."
+    "TLS is off: the application-layer payload is ciphertext and the canary is not visible, "
+    "but metadata (usernames, endpoints) is visible, as are HTTP request lines and WebSocket "
+    "upgrades; the synthetic password and session tokens are visible in clear (see "
+    "visible_secrets). TLS is required to protect credentials, tokens and metadata "
+    "(issues #36, #12, #72)."
+)
+VISIBLE_SECRETS_NOTE = (
+    "Synthetic lab password and session tokens are visible in clear because TLS is off. "
+    "This is expected for the synthetic lab and reported explicitly rather than hidden; "
+    "TLS is required to protect them on real networks (issues #36, #12, #72)."
+)
+SUMMARY = (
+    "TLS is off: the message payload is ciphertext and the canary is not visible, but the "
+    "synthetic password, session tokens and metadata are visible in clear. This is expected "
+    "for the synthetic lab and is why TLS is required (issues #36, #12, #72)."
 )
 
 
@@ -162,20 +183,131 @@ def _extract_endpoints(packets: list[Packet]) -> list[str]:
     return sorted(endpoints)
 
 
+def _extract_http_metadata(payloads: list[bytes]) -> tuple[list[str], int]:
+    requests: list[str] = []
+    upgrades = 0
+    for payload in payloads:
+        matches = list(HTTP_REQUEST_RE.finditer(payload))
+        for match in matches:
+            method = match.group(1).decode("ascii")
+            path = match.group(2).decode("ascii", errors="replace")
+            requests.append(f"{method} {path}")
+        if matches and WS_UPGRADE_RE.search(payload):
+            upgrades += 1
+    return requests, upgrades
+
+
+def _iter_websocket_messages(payload: bytes) -> Iterator[bytes]:
+    offset = 0
+    while offset + 2 <= len(payload):
+        first, second = payload[offset], payload[offset + 1]
+        if not first & 0x80:
+            return
+        opcode = first & 0x0F
+        if opcode not in (0, 1, 2, 8, 9, 10):
+            return
+        masked = bool(second & 0x80)
+        length = second & 0x7F
+        position = offset + 2
+        if length == 126:
+            if position + 2 > len(payload):
+                return
+            length = int.from_bytes(payload[position : position + 2], "big")
+            position += 2
+        elif length == 127:
+            if position + 8 > len(payload):
+                return
+            length = int.from_bytes(payload[position : position + 8], "big")
+            position += 8
+        mask = b""
+        if masked:
+            if position + 4 > len(payload):
+                return
+            mask = payload[position : position + 4]
+            position += 4
+        if position + length > len(payload):
+            return
+        data = payload[position : position + length]
+        if masked:
+            data = bytes(byte ^ mask[index % 4] for index, byte in enumerate(data))
+        if opcode in (0, 1, 2):
+            yield data
+        offset = position + length
+
+
+def _extract_visible_secrets(payloads: list[bytes]) -> dict[str, object]:
+    websocket_messages = [
+        message for payload in payloads for message in _iter_websocket_messages(payload)
+    ]
+    scan_payloads = [*payloads, *websocket_messages]
+    password_occurrences = 0
+    token_occurrences = 0
+    password_values: list[str] = []
+    token_values: list[str] = []
+    bearer_headers = 0
+    websocket_auth_frames = 0
+    for payload in scan_payloads:
+        for match in PASSWORD_RE.finditer(payload):
+            password_occurrences += 1
+            value = match.group(1).decode("utf-8", errors="replace")
+            if value not in password_values:
+                password_values.append(value)
+        for match in TOKEN_RE.finditer(payload):
+            token_occurrences += 1
+            value = match.group(1).decode("utf-8", errors="replace")
+            if value not in token_values:
+                token_values.append(value)
+        bearer_headers += len(BEARER_RE.findall(payload))
+        if (b'"type":"auth"' in payload or b'"type": "auth"' in payload) and TOKEN_RE.search(
+            payload
+        ):
+            websocket_auth_frames += 1
+    return {
+        "classification": "synthetic",
+        "password_fields": {
+            "occurrences": password_occurrences,
+            "unique_values": password_values,
+        },
+        "session_tokens": {
+            "occurrences": token_occurrences,
+            "unique_values": token_values,
+        },
+        "bearer_headers": bearer_headers,
+        "websocket_auth_frames": websocket_auth_frames,
+        "note": VISIBLE_SECRETS_NOTE,
+    }
+
+
 def _base_report() -> dict[str, object]:
     return {
         "packets_total": 0,
         "packets_server_client": 0,
         "canary_found": False,
         "tls": "off",
+        "summary": SUMMARY,
         "visible_metadata": {
             "endpoints": [],
             "usernames": [],
+            "http_requests": [],
+            "websocket_upgrades": 0,
             "note": TLS_NOTE,
+        },
+        "visible_secrets": {
+            "classification": "synthetic",
+            "password_fields": {"occurrences": 0, "unique_values": []},
+            "session_tokens": {"occurrences": 0, "unique_values": []},
+            "bearer_headers": 0,
+            "websocket_auth_frames": 0,
+            "note": VISIBLE_SECRETS_NOTE,
         },
         "positive_control": {
             "usernames_present": False,
             "ciphertext_field_present": False,
+            "http_register_present": False,
+            "http_login_present": False,
+            "websocket_upgrade_present": False,
+            "password_visible": False,
+            "session_token_visible": False,
         },
         "failures": [],
         "result": "FAIL",
@@ -213,16 +345,37 @@ def analyze_capture(
     report["tls"] = _detect_tls(payloads)
 
     usernames = _extract_usernames(payloads)
+    http_requests, websocket_upgrades = _extract_http_metadata(payloads)
     report["visible_metadata"] = {
         "endpoints": _extract_endpoints(server_client),
         "usernames": usernames,
+        "http_requests": http_requests,
+        "websocket_upgrades": websocket_upgrades,
         "note": TLS_NOTE,
     }
+    visible_secrets = _extract_visible_secrets(payloads)
+    report["visible_secrets"] = visible_secrets
+    password_fields = visible_secrets["password_fields"]
+    session_tokens = visible_secrets["session_tokens"]
+    password_visible = isinstance(password_fields, dict) and bool(
+        password_fields.get("unique_values")
+    )
+    session_token_visible = isinstance(session_tokens, dict) and bool(
+        session_tokens.get("unique_values")
+    )
     usernames_present = {"alice", "bob"}.issubset(set(usernames))
     ciphertext_field_present = any(CIPHERTEXT_RE.search(payload) for payload in payloads)
+    http_register_present = "POST /register" in http_requests
+    http_login_present = "POST /login" in http_requests
+    websocket_upgrade_present = websocket_upgrades > 0
     report["positive_control"] = {
         "usernames_present": usernames_present,
         "ciphertext_field_present": ciphertext_field_present,
+        "http_register_present": http_register_present,
+        "http_login_present": http_login_present,
+        "websocket_upgrade_present": websocket_upgrade_present,
+        "password_visible": password_visible,
+        "session_token_visible": session_token_visible,
     }
 
     if len(packets) == 0:
@@ -234,6 +387,16 @@ def analyze_capture(
             failures.append("positive control missing: usernames alice and bob")
         if not ciphertext_field_present:
             failures.append("positive control missing: ciphertext field")
+        if not http_register_present:
+            failures.append("positive control missing: POST /register")
+        if not http_login_present:
+            failures.append("positive control missing: POST /login")
+        if not websocket_upgrade_present:
+            failures.append("positive control missing: WebSocket upgrade")
+        if not password_visible:
+            failures.append("positive control missing: visible password field")
+        if not session_token_visible:
+            failures.append("positive control missing: visible session token")
     if canary_found:
         failures.append("canary found in clear text")
     report["result"] = "PASS" if not failures else "FAIL"

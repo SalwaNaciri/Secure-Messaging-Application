@@ -89,6 +89,51 @@ def _real_envelope_payload() -> bytes:
     return envelope.to_json().encode("utf-8")
 
 
+def _full_flow_frames(envelope_payload: bytes) -> list[bytes]:
+    request = {"src_port": 50000, "dst_port": 8443}
+    response = {"src_port": 8443, "dst_port": 50000}
+    password = b"synthetic-server-password-123"
+    token = b"synthetic-token-alice"
+    return [
+        _tcp_packet(
+            b"POST /register HTTP/1.1\r\nHost: server:8443\r\n"
+            b"Content-Type: application/json\r\n\r\n"
+            b'{"username":"alice","password":"' + password + b'"}',
+            **request,
+        ),
+        _tcp_packet(
+            b"POST /login HTTP/1.1\r\nHost: server:8443\r\n"
+            b"Content-Type: application/json\r\n\r\n"
+            b'{"username":"alice","password":"' + password + b'"}',
+            **request,
+        ),
+        _tcp_packet(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+            b'{"token":"' + token + b'","token_type":"bearer","expires_at":1}',
+            **response,
+        ),
+        _tcp_packet(
+            b"GET /me HTTP/1.1\r\nHost: server:8443\r\n"
+            b"Authorization: Bearer " + token + b"\r\n\r\n",
+            **request,
+        ),
+        _tcp_packet(
+            b"GET /ws HTTP/1.1\r\nHost: server:8443\r\n"
+            b"Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+            **request,
+        ),
+        _tcp_packet(
+            b'{"type":"auth","token":"' + token + b'"}',
+            **request,
+        ),
+        _tcp_packet(envelope_payload, **response),
+    ]
+
+
+def _full_flow_pcap() -> bytes:
+    return _build_pcap(_full_flow_frames(_real_envelope_payload()))
+
+
 def test_positive_control_finds_plaintext_canary() -> None:
     payload = (
         b'{"username":"alice","recipient_id":"bob","ciphertext":"YWJj","message":"CANARY-LAB-7c2e"}'
@@ -138,21 +183,69 @@ def test_capture_without_server_client_packets_fails() -> None:
 
 
 def test_real_envelope_capture_has_no_canary_and_reports_tls_off() -> None:
-    payload = _real_envelope_payload()
-    report = analyzer.analyze_capture(_build_pcap([_tcp_packet(payload)]), CANARY)
+    report = analyzer.analyze_capture(_full_flow_pcap(), CANARY)
 
-    assert report["packets_total"] == 1
-    assert report["packets_server_client"] == 1
+    assert report["packets_total"] == 7
+    assert report["packets_server_client"] == 7
     assert report["canary_found"] is False
     assert report["tls"] == "off"
     assert report["result"] == "PASS"
     assert report["failures"] == []
     assert report["visible_metadata"]["usernames"] == ["alice", "bob"]
-    assert report["visible_metadata"]["endpoints"] == ["10.0.0.1:8443", "10.0.0.2:50000"]
+    assert report["visible_metadata"]["endpoints"] == [
+        "10.0.0.1:50000",
+        "10.0.0.1:8443",
+        "10.0.0.2:50000",
+        "10.0.0.2:8443",
+    ]
+    assert report["visible_metadata"]["http_requests"] == [
+        "POST /register",
+        "POST /login",
+        "GET /me",
+        "GET /ws",
+    ]
+    assert report["visible_metadata"]["websocket_upgrades"] == 1
     assert "application-layer payload is ciphertext" in report["visible_metadata"]["note"]
     assert "metadata (usernames, endpoints) is visible" in report["visible_metadata"]["note"]
+    assert "issues #36, #12, #72" in report["visible_metadata"]["note"]
     assert report["positive_control"]["usernames_present"] is True
     assert report["positive_control"]["ciphertext_field_present"] is True
+    assert report["positive_control"]["http_register_present"] is True
+    assert report["positive_control"]["http_login_present"] is True
+    assert report["positive_control"]["websocket_upgrade_present"] is True
+    assert report["positive_control"]["password_visible"] is True
+    assert report["positive_control"]["session_token_visible"] is True
+
+
+def test_visible_synthetic_secrets_are_reported_not_hidden() -> None:
+    report = analyzer.analyze_capture(_full_flow_pcap(), CANARY)
+
+    secrets = report["visible_secrets"]
+    assert secrets["classification"] == "synthetic"
+    assert secrets["password_fields"]["occurrences"] == 2
+    assert secrets["password_fields"]["unique_values"] == ["synthetic-server-password-123"]
+    assert secrets["session_tokens"]["unique_values"] == ["synthetic-token-alice"]
+    assert secrets["bearer_headers"] == 1
+    assert secrets["websocket_auth_frames"] == 1
+    assert "issues #36, #12, #72" in secrets["note"]
+    assert "password" in report["summary"].lower()
+    assert "session tokens" in report["summary"].lower()
+    assert "canary is not visible" in report["summary"].lower()
+
+
+def test_capture_missing_http_flow_or_credentials_fails() -> None:
+    envelope = _real_envelope_payload()
+    report = analyzer.analyze_capture(
+        _build_pcap([_tcp_packet(envelope, dst_port=50000)]),
+        CANARY,
+    )
+
+    assert report["result"] == "FAIL"
+    assert "positive control missing: POST /register" in report["failures"]
+    assert "positive control missing: POST /login" in report["failures"]
+    assert "positive control missing: WebSocket upgrade" in report["failures"]
+    assert "positive control missing: visible password field" in report["failures"]
+    assert "positive control missing: visible session token" in report["failures"]
 
 
 def test_cli_exit_codes_and_json_output(
@@ -175,11 +268,12 @@ def test_cli_exit_codes_and_json_output(
     assert positive_report["canary_found"] is True
 
     real = tmp_path / "real.pcap"
-    real.write_bytes(_build_pcap([_tcp_packet(_real_envelope_payload())]))
+    real.write_bytes(_full_flow_pcap())
     assert analyzer.main(["--pcap", str(real), "--canary", CANARY]) == 0
     real_report = json.loads(capsys.readouterr().out)
     assert real_report["canary_found"] is False
     assert real_report["tls"] == "off"
+    assert real_report["visible_secrets"]["classification"] == "synthetic"
 
     empty = tmp_path / "empty.pcap"
     empty.write_bytes(_build_pcap([]))

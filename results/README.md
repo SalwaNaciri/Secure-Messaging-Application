@@ -1,6 +1,6 @@
 # Attack evidence (synthetic)
 
-Sanitized logs from four synthetic attacks against the relay server and clients. All values are synthetic: no real accounts, passwords, passphrases, API keys, session tokens, private keys, plaintext messages, or canary values are written to these artifacts.
+Sanitized logs from four synthetic attacks against the relay server and clients, plus the TLS-off lab traffic-capture evidence. All values are synthetic: no real accounts, passwords, passphrases, API keys, session tokens, private keys, plaintext messages, or canary values are written to these artifacts. The TLS-off lab pcap and analyzer report intentionally contain synthetic lab passwords and session tokens in clear because TLS is off; this is documented in `docs/lab.md` and is why TLS is required (issues #36, #12, #72).
 
 Run from the repository root. The runner starts the real FastAPI relay server in-process on loopback with a temporary SQLite database, two synthetic users (`alice`, `bob`), temporary keystores, and one log per scenario.
 
@@ -71,7 +71,7 @@ source .venv/Scripts/activate && python scripts/run_attacks.py --output-dir resu
 
 ## SHA-256 manifest
 
-[`manifest.sha256`](manifest.sha256) lists every file in `results/attacks/` with its SHA-256 digest. Verify from the repository root:
+[`manifest.sha256`](manifest.sha256) lists every file in `results/attacks/` and `results/lab/` with its SHA-256 digest. Verify from the repository root:
 
 ```bash
 source .venv/Scripts/activate && python scripts/verify_manifest.py
@@ -83,8 +83,8 @@ Equivalent standard command where `sha256sum` is available:
 sha256sum -c results/manifest.sha256
 ```
 
-After regenerating the logs, rebuild the manifest from the repository root:
+After regenerating the logs or lab evidence, rebuild the manifest from the repository root:
 
 ```bash
-sha256sum results/attacks/* > results/manifest.sha256
+sha256sum results/attacks/* results/lab/* > results/manifest.sha256
 ```

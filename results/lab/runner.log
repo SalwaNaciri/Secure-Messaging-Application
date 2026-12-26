@@ -1,0 +1,16 @@
+server: http://server:8443
+isolation: tcp_1.1.1.1:443 blocked=true
+isolation: dns_example.com:443 blocked=true
+isolation: all_blocked=true
+server: waiting for health
+server: ready
+register: alice ok
+register: bob ok
+fingerprints: alice<->bob pinned
+inbox: bob started
+send: alice -> bob delivered=true attempts=2
+inbox: bob exit_code=0
+inbox: bob received canary=true
+inbox: bob received expected sender=true
+inbox: bob stderr clean=true
+result: PASS
