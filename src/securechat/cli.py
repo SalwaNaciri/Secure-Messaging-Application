@@ -1,10 +1,11 @@
 """Command-line interface for the secure messaging client.
 
 Identity/keystore setup, server authentication, key publication, message
-sending, live verified inbox display, and local fingerprint/TOFU flows are
-implemented. Passphrases and server passwords are prompted interactively
-(never accepted as command-line arguments) and sensitive key material,
-passwords, plaintext, or session tokens are never logged.
+sending, live verified inbox display, and fingerprint/TOFU flows (local key
+files or server lookup) are implemented. Passphrases and server passwords are
+prompted interactively (never accepted as command-line arguments) and
+sensitive key material, passwords, plaintext, or session tokens are never
+logged.
 """
 
 from __future__ import annotations
@@ -621,15 +622,19 @@ def _cmd_reset_fingerprint(username: str) -> int:
     return EXIT_OK
 
 
-def _cmd_verify_contact(args: argparse.Namespace) -> int:
-    try:
-        peer_keys = _load_peer_keys(args.public_keys)
-    except (FingerprintError, OSError) as exc:
-        print(f"error: could not load public keys: {exc}", file=sys.stderr)
-        return EXIT_ERROR
+def _cmd_verify_contact(
+    args: argparse.Namespace,
+    peer_keys: PeerPublicKeys | None = None,
+) -> int:
+    if peer_keys is None:
+        try:
+            peer_keys = _load_peer_keys(args.public_keys)
+        except (FingerprintError, OSError) as exc:
+            print(f"error: could not load public keys: {exc}", file=sys.stderr)
+            return EXIT_ERROR
     if peer_keys.username != args.username:
         print(
-            f"error: public-keys file is for '{peer_keys.username}', not '{args.username}'",
+            f"error: public keys are for '{peer_keys.username}', not '{args.username}'",
             file=sys.stderr,
         )
         return EXIT_ERROR
@@ -696,13 +701,15 @@ def _cmd_fingerprint(args: argparse.Namespace) -> int:
             print("error: --reset cannot be combined with --public-keys", file=sys.stderr)
             return EXIT_USAGE
         return _cmd_reset_fingerprint(args.username)
-    if args.public_keys is None:
-        print(
-            "error: contact fingerprint requires --public-keys FILE (server lookup not wired yet)",
-            file=sys.stderr,
-        )
-        return EXIT_USAGE
-    return _cmd_verify_contact(args)
+    if args.public_keys is not None:
+        return _cmd_verify_contact(args)
+    try:
+        client = ApiClient(args.server)
+        peer_keys = client.lookup_keys(args.username)
+    except ClientError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    return _cmd_verify_contact(args, peer_keys)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
