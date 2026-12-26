@@ -37,6 +37,37 @@ services:
       retries: 20
       start_period: 5s
 
+  capture:
+    profiles: ["tls-off"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.capture
+    image: securechat-capture:local
+    # Shares the server's network namespace, which is attached only to the
+    # internal lab network; no host networking and no published ports.
+    network_mode: "service:server"
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+    command:
+      [
+        "sh",
+        "-c",
+        "exec tcpdump -i any -s 0 -U -w /results/capture-${LAB_RUN_ID:-manual}.pcap tcp port 8443",
+      ]
+    depends_on:
+      server:
+        condition: service_healthy
+    volumes:
+      - ./results/lab:/results
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /results/capture-${LAB_RUN_ID:-manual}.pcap"]
+      interval: 1s
+      timeout: 2s
+      retries: 15
+      start_period: 2s
+    stop_grace_period: 5s
+
   client:
     profiles: ["tls-off"]
     build:
@@ -54,6 +85,8 @@ services:
       ]
     depends_on:
       server:
+        condition: service_healthy
+      capture:
         condition: service_healthy
     volumes:
       - ./results/lab:/results

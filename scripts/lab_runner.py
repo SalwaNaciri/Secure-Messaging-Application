@@ -20,8 +20,10 @@ from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest.mock import patch
 from urllib.request import urlopen
 
+import securechat.client as client_module
 from securechat.cli import main as cli_main
 from securechat.client import ApiClient, ApiError
 from securechat.fingerprints import PeerPublicKeys
@@ -39,6 +41,14 @@ ISOLATION_TCP_HOST = "1.1.1.1"
 ISOLATION_TCP_PORT = 443
 ISOLATION_DNS_HOST = "example.com"
 ISOLATION_DNS_PORT = 443
+_ORIGINAL_WS_CONNECT = client_module.ws_connect
+
+
+def _ws_connect_without_compression(*args: Any, **kwargs: Any) -> Any:
+    # Keep WebSocket JSON visible in the lab capture so the ciphertext field
+    # can be used as a positive control; TLS remains off in this lab.
+    kwargs["compression"] = None
+    return _ORIGINAL_WS_CONNECT(*args, **kwargs)
 
 
 def _attack_helpers() -> ModuleType:
@@ -214,6 +224,7 @@ def _send_message_with_retry(
     )
     deadline = time.monotonic() + timeout
     attempts = 0
+    # Bob's inbox may still be connecting; retry recipient_offline briefly.
     while True:
         attempts += 1
         try:
@@ -250,26 +261,27 @@ def run_message_flow(
         inbox_out = io.StringIO()
         inbox_err = io.StringIO()
         inbox_result: dict[str, Any] = {}
-        inbox_thread = _start_bob_inbox(
-            helpers,
-            bob,
-            server_url,
-            inbox_result,
-            inbox_out,
-            inbox_err,
-        )
-        log("inbox: bob started")
+        with patch("securechat.client.ws_connect", _ws_connect_without_compression):
+            inbox_thread = _start_bob_inbox(
+                helpers,
+                bob,
+                server_url,
+                inbox_result,
+                inbox_out,
+                inbox_err,
+            )
+            log("inbox: bob started")
 
-        attempts, server_id = _send_message_with_retry(
-            client,
-            alice,
-            bob,
-            inbox_thread,
-            timeout,
-        )
-        log(f"send: alice -> bob delivered=true attempts={attempts}")
+            attempts, server_id = _send_message_with_retry(
+                client,
+                alice,
+                bob,
+                inbox_thread,
+                timeout,
+            )
+            log(f"send: alice -> bob delivered=true attempts={attempts}")
 
-        inbox_thread.join(timeout=timeout)
+            inbox_thread.join(timeout=timeout)
         if inbox_thread.is_alive():
             raise TimeoutError("bob inbox did not exit after one message")
         if "error" in inbox_result:
@@ -296,6 +308,11 @@ def run_message_flow(
         }
 
 
+def ensure_lab_dir(output_dir: Path) -> Path:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    return output_dir
+
+
 def run_lab(
     server_url: str,
     output_dir: Path,
@@ -303,7 +320,7 @@ def run_lab(
     isolation_check: Callable[[], dict[str, object]] = check_isolation,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> bool:
-    output_dir.mkdir(parents=True, exist_ok=True)
+    ensure_lab_dir(output_dir)
     events: list[str] = []
 
     def log(message: str) -> None:
