@@ -37,6 +37,29 @@ services:
       retries: 20
       start_period: 5s
 
+  client:
+    profiles: ["tls-off"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: securechat-lab:local
+    command:
+      [
+        "python",
+        "scripts/lab_runner.py",
+        "--server",
+        "http://server:8443",
+        "--output-dir",
+        "/results",
+      ]
+    depends_on:
+      server:
+        condition: service_healthy
+    volumes:
+      - ./results/lab:/results
+    networks:
+      - lab
+
   tls-on-placeholder:
     profiles: ["tls-on"]
     build:
